@@ -1,0 +1,182 @@
+#include <android/log.h>
+#include <jni.h>
+
+#include <array>
+#include <cstdlib>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
+
+namespace {
+using Image = sensor_msgs::msg::CompressedImage;
+constexpr auto kMaxJpegBytes = 2 * 1024 * 1024;
+constexpr auto kLogTag = "QuestRosVideo";
+constexpr auto kCameraTopic = "/quest/camera/left/image_raw/compressed";
+constexpr std::array<const char *, 2> kDisplayTopics = {
+    "/quest/display/left/compressed", "/quest/display/right/compressed"};
+
+class Bridge {
+ public:
+  Bridge(int domain_id, const std::string &peer) {
+    setenv("ROS_LOCALHOST_ONLY", "0", 1);
+    if (!peer.empty()) {
+      const auto config =
+          "<CycloneDDS><Domain><Discovery><Peers><Peer address=\"" + peer +
+          "\"/></Peers></Discovery></Domain></CycloneDDS>";
+      setenv("CYCLONEDDS_URI", config.c_str(), 1);
+    } else {
+      unsetenv("CYCLONEDDS_URI");
+    }
+
+    rclcpp::InitOptions init_options;
+    init_options.set_domain_id(domain_id);
+    init_options.shutdown_on_signal = false;
+    context_ = std::make_shared<rclcpp::Context>();
+    context_->init(0, nullptr, init_options);
+
+    rclcpp::NodeOptions node_options;
+    node_options.context(context_);
+    node_ = std::make_shared<rclcpp::Node>("quest_ros2_video", node_options);
+
+    const auto qos = rclcpp::SensorDataQoS().keep_last(1);
+    camera_ = node_->create_publisher<Image>(kCameraTopic, qos);
+    for (std::size_t view = 0; view < kDisplayTopics.size(); ++view) {
+      display_[view] = node_->create_subscription<Image>(
+          kDisplayTopics[view], qos, [this, view](Image::ConstSharedPtr image) {
+            if (image->data.empty() || image->data.size() > kMaxJpegBytes) {
+              return;
+            }
+            std::lock_guard<std::mutex> lock(images_mutex_);
+            latest_[view] = std::move(image);
+          });
+    }
+
+    rclcpp::ExecutorOptions executor_options;
+    executor_options.context = context_;
+    executor_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>(
+        executor_options);
+    executor_->add_node(node_);
+    thread_ = std::thread([this] {
+      try {
+        executor_->spin();
+      } catch (const std::exception &error) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "DDS executor: %s", error.what());
+      }
+    });
+  }
+
+  ~Bridge() {
+    try {
+      context_->shutdown("Quest activity stopped");
+    } catch (const std::exception &error) {
+      __android_log_print(ANDROID_LOG_ERROR, kLogTag, "DDS shutdown: %s", error.what());
+    }
+    thread_.join();
+  }
+
+  void publish(std::vector<uint8_t> jpeg) {
+    Image image;
+    image.header.stamp = node_->now();
+    image.header.frame_id = "quest_left_camera_optical_frame";
+    image.format = "bgr8; jpeg compressed bgr8";
+    image.data = std::move(jpeg);
+    camera_->publish(image);
+  }
+
+  Image::ConstSharedPtr take(int view) {
+    std::lock_guard<std::mutex> lock(images_mutex_);
+    return std::move(latest_.at(view));
+  }
+
+ private:
+  rclcpp::Context::SharedPtr context_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<Image>::SharedPtr camera_;
+  std::array<rclcpp::Subscription<Image>::SharedPtr, 2> display_;
+  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
+  std::mutex images_mutex_;
+  std::array<Image::ConstSharedPtr, 2> latest_;
+  std::thread thread_;
+};
+
+std::mutex bridge_mutex;
+std::unique_ptr<Bridge> bridge;
+}  // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_questros_video_MainActivity_nativeStart(
+    JNIEnv *env, jclass, jint domain_id, jstring peer) {
+  const char *chars = env->GetStringUTFChars(peer, nullptr);
+  if (!chars) {
+    return nullptr;
+  }
+  std::string peer_ip(chars);
+  env->ReleaseStringUTFChars(peer, chars);
+
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  try {
+    bridge.reset();
+    bridge = std::make_unique<Bridge>(domain_id, peer_ip);
+    return nullptr;
+  } catch (const std::exception &error) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "DDS init: %s", error.what());
+    return env->NewStringUTF(error.what());
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questros_video_MainActivity_nativeStop(JNIEnv *, jclass) {
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  bridge.reset();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_questros_video_MainActivity_nativePublish(
+    JNIEnv *env, jclass, jbyteArray frame) {
+  const auto size = env->GetArrayLength(frame);
+  if (size <= 0 || size > kMaxJpegBytes) {
+    return;
+  }
+  std::vector<uint8_t> data(size);
+  env->GetByteArrayRegion(frame, 0, size, reinterpret_cast<jbyte *>(data.data()));
+  if (env->ExceptionCheck()) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  try {
+    if (bridge) {
+      bridge->publish(std::move(data));
+    }
+  } catch (const std::exception &error) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Publication: %s", error.what());
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_questros_video_MainActivity_nativeTake(JNIEnv *env, jclass, jint view) {
+  if (view < 0 || view >= static_cast<jint>(kDisplayTopics.size())) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  auto image = bridge ? bridge->take(view) : nullptr;
+  if (!image) {
+    return nullptr;
+  }
+
+  const auto size = static_cast<jsize>(image->data.size());
+  auto result = env->NewByteArray(size);
+  if (result) {
+    env->SetByteArrayRegion(
+        result, 0, size, reinterpret_cast<const jbyte *>(image->data.data()));
+  }
+  return result;
+}
