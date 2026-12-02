@@ -56,7 +56,23 @@ add_dependencies(deps-ament_cmake
   deps-ament_cmake_version
 )
 '''
-    path.write_text(content.replace(anchor, anchor + '\n' + patch, 1))
+    content = content.replace(anchor, anchor + '\n' + patch, 1)
+
+# Order the ROS interface tools and the runtime they export.
+for target, dependency in (
+    ('rosidl_cmake', 'rosidl_adapter'),
+    ('rosidl_cmake', 'rosidl_parser'),
+    ('rosidl_default_generators', 'rosidl_default_runtime'),
+):
+    order = f'add_dependencies(deps-{target} deps-{dependency})'
+    if order not in content:
+        anchor = 'build_crosscompile_dependencies()'
+        if content.count(anchor) != 1:
+            raise SystemExit('Point d’insertion CMake rosidl introuvable.')
+        content = content.replace(anchor, anchor + '\n' + order, 1)
+
+if content != path.read_text():
+    path.write_text(content)
 PY_CMAKE
 mkdir -p "$upstream/deps"
 if [[ ! -f "$cache/ros-sources.repos" ]]; then
