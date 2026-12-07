@@ -64,7 +64,7 @@ public final class MainActivity extends Activity {
         views[1].setVisibility(View.GONE);
         setContentView(layout);
 
-        int domain = getIntent().getIntExtra("ros_domain_id", 0);
+        int domain = getIntent().getIntExtra("ros_domain_id", 63);
         String peer = getIntent().getStringExtra("dds_peer");
         if (peer == null) {
             peer = "";
