@@ -87,7 +87,31 @@ ln -sfn "$ndk" "$sdk_view/ndk/25.1.8937393"
 ln -sfn "$tools" "$sdk_view/build-tools/33.0.0"
 ln -sfn "$sdk/platforms/android-30" "$sdk_view/platforms/android-30"
 
-cp "$root/native/CMakeLists.txt" "$root/native/bridge.cpp" "$upstream/src/"
+# Chargeur OpenXR Android ARM64, publié par Khronos sur Maven Central.
+xr_version=1.1.65
+xr_aar="$cache/openxr-loader-$xr_version.aar"
+xr_unpack="$cache/openxr-$xr_version"
+if [[ ! -f "$xr_aar" ]]; then
+  xr_url="https://repo.maven.apache.org/maven2/org/khronos/openxr/openxr_loader_for_android/$xr_version"
+  curl -fL --retry 3 "$xr_url/openxr_loader_for_android-$xr_version.aar" -o "$xr_aar.tmp"
+  unzip -tq "$xr_aar.tmp"
+  mv "$xr_aar.tmp" "$xr_aar"
+fi
+mkdir -p "$xr_unpack"
+unzip -oq "$xr_aar" -d "$xr_unpack"
+xr_header=$(find "$xr_unpack" -type f -path '*/openxr/openxr.h' -print -quit)
+xr_lib=$(find "$xr_unpack" -type f -path '*arm64-v8a/libopenxr_loader.so' -print -quit)
+if [[ -z "$xr_header" || -z "$xr_lib" ]]; then
+  printf 'Chargeur ou en-têtes ARM64 absents de %s.\n' "$xr_aar" >&2
+  exit 1
+fi
+
+xr_src="$upstream/src/openxr-sdk"
+mkdir -p "$xr_src/include"
+cp -r "$(dirname "$xr_header")" "$xr_src/include/"
+cp "$xr_lib" "$xr_src/libopenxr_loader.so"
+cp "$root/native/CMakeLists.txt" "$root/native/bridge.cpp" \
+  "$root/native/quest_xr.cpp" "$root/native/xr_bridge.hpp" "$upstream/src/"
 # Écarter les préfixes d'un ROS éventuellement sourcé sur l'hôte.
 env -u AMENT_PREFIX_PATH -u CMAKE_PREFIX_PATH -u COLCON_PREFIX_PATH -u PYTHONPATH   cmake -S "$upstream" -B "$build" -G 'Unix Makefiles' -DANDROID_HOME="$sdk_view"
 env -u AMENT_PREFIX_PATH -u CMAKE_PREFIX_PATH -u COLCON_PREFIX_PATH -u PYTHONPATH   cmake --build "$build" --target ros_for_android --parallel "${JOBS:-4}"
@@ -95,10 +119,20 @@ env -u AMENT_PREFIX_PATH -u CMAKE_PREFIX_PATH -u COLCON_PREFIX_PATH -u PYTHONPAT
 cp "$build/ros_for_android/lib/libandroid-ros.so" \
    "$build/deps/lib/libddsc.so" \
    "$build/deps/lib/librmw_dds_common.so" \
-   "$build/deps/lib/libyaml.so" "$package/lib/arm64-v8a/"
+   "$build/deps/lib/libyaml.so" "$xr_lib" "$package/lib/arm64-v8a/"
+xr_stl=$(find "$xr_unpack" -type f -path '*arm64-v8a/libc++_shared.so' -print -quit)
+if [[ -n "$xr_stl" ]]; then
+  cp "$xr_stl" "$package/lib/arm64-v8a/"
+else
+  readelf_bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+  if "$readelf_bin" -d "$xr_lib" | grep -F 'libc++_shared.so' >/dev/null; then
+    cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+      "$package/lib/arm64-v8a/"
+  fi
+fi
 
 javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar" -d "$package/classes" \
-  "$root/android/MainActivity.java" "$root/android/QuestCamera.java"
+  "$root/android/MainActivity.java" "$root/android/QuestCamera.java" "$root/android/XrActivity.java"
 mapfile -d '' -t class_files < <(find "$package/classes" -name '*.class' -print0)
 "$tools/d8" --lib "$jar" --min-api 30 --output "$package" "${class_files[@]}"
 "$tools/aapt2" link -I "$jar" --manifest "$root/android/AndroidManifest.xml" \

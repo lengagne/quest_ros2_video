@@ -26,6 +26,10 @@ workspace ROS sourcé :
 ./build-apk.sh
 ```
 
+Sur Ubuntu 22.04, Lark est fourni par `python3-lark` dans le dépôt
+`universe`. Si APT ne le trouve pas, active ce dépôt avec
+`sudo add-apt-repository universe` avant de relancer le script.
+
 Le premier script installe les paquets Ubuntu et télécharge SDK, NDK et outils
 Android. Il t’invite à accepter les licences Android. Android Studio est facultatif.
 Le deuxième récupère l’amont [Sensors for ROS](https://github.com/sloretz/sensors_for_ros)
@@ -39,41 +43,69 @@ Le SDK est installé par défaut dans `~/Android/quest-ros2-sdk`. Pour réutilis
 autre emplacement, définis `ANDROID_HOME` avant les deux scripts. Le résultat
 signé avec une clé de développement locale est `out/quest_ros2_video.apk`.
 
-## 2. Installer sur le casque
+## 2. Connecter le Quest et installer l’APK
 
-Sur le Quest 3S, utilise Horizon OS v74 ou plus récent, active le passthrough
-et le mode développeur. Branche le câble USB, accepte le débogage dans le
-casque puis lance :
+1. Sur le Quest 3S, utilise Horizon OS v74 ou plus récent et active le passthrough.
+2. Active le **mode développeur** dans l’application mobile Meta Horizon.
+3. Branche le Quest directement au PC avec un câble USB de données. Mets le
+   casque et accepte **Autoriser le débogage USB**.
+4. Vérifie la liaison et installe l’APK depuis le dossier du projet :
 
 ```bash
-adb devices
+adb devices -l
 adb install -r out/quest_ros2_video.apk
 ```
 
-Ouvre **Quest ROS 2 Video** dans les applications installées, en regardant
-dans **Sources inconnues** si nécessaire. Autorise l’accès aux caméras du casque.
-Garde l’application ouverte pendant le test. Le panneau affiche l’état de capture.
-
-Tu peux aussi ouvrir l’application depuis Ubuntu sur le domaine 0, à 8 i/s :
+Le Quest doit apparaître avec l’état `device`. Si l’installation affiche
+`Performing Streamed Install` puis échoue sans détail, essaie :
 
 ```bash
-adb shell am start -n org.questros.video/.MainActivity
+adb install --no-streaming -r out/quest_ros2_video.apk
 ```
 
-Le câble USB sert à installer et diagnostiquer l’application. Les images ROS 2
-passent sur le réseau local via DDS.
+Si le message reste vide, demande le résultat directement à Android :
 
-## 3. Tester la boucle sur Ubuntu
+```bash
+adb push out/quest_ros2_video.apk /data/local/tmp/quest_ros2_video.apk
+adb shell pm install -r /data/local/tmp/quest_ros2_video.apk
+```
+
+## 3. Lancer l’application sur le domaine ROS 2 63
+
+Le code source livré utilise le domaine 0 quand tu ouvres l’application depuis
+la bibliothèque. Pour lancer le domaine **63** avec l’APK déjà installé :
+
+```bash
+adb shell am force-stop org.questros.video
+adb shell am start -n org.questros.video/.MainActivity --ei ros_domain_id 63
+```
+
+Autorise l’accès aux caméras à la première ouverture et garde le casque porté,
+l’application au premier plan. Le panneau affiche l’état de la capture. L’USB
+sert à l’installation et au lancement ADB. Les images passent sur le réseau
+local via DDS.
+
+Pour utiliser le domaine 63 aussi en ouvrant **Quest ROS 2 Video** depuis
+**Bibliothèque → Sources inconnues**, remplace la valeur par défaut dans
+`android/MainActivity.java`, puis reconstruis et réinstalle l’APK :
+
+```java
+int domain = getIntent().getIntExtra("ros_domain_id", 63);
+```
+
+## 4. Tester la boucle sur Ubuntu
 
 Connecte le Quest et le PC au même réseau local. Si un VPN détourne le trafic
 local, utilise le réseau local sans ce tunnel pour le test.
 
 ```bash
-source /opt/ros/humble/setup.bash
+sudo apt update
 sudo apt install ros-humble-rmw-cyclonedds-cpp ros-humble-cv-bridge \
   ros-humble-rqt-image-view python3-opencv
+
+source /opt/ros/humble/setup.bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=0
+export ROS_DOMAIN_ID=63
 export ROS_LOCALHOST_ONLY=0
 ros2 daemon stop
 python3 demo_ros2.py --publish-raw
@@ -88,6 +120,10 @@ Ajoute `--two-views` pour tester les deux écrans côte à côte. Avec
 Dans un deuxième terminal configuré avec le même environnement ROS 2 :
 
 ```bash
+source /opt/ros/humble/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=63
+export ROS_LOCALHOST_ONLY=0
 ros2 topic list -t
 ros2 run rqt_image_view rqt_image_view /quest/camera/left/image_raw
 ```
@@ -98,6 +134,40 @@ des JPEG de type `sensor_msgs/msg/CompressedImage` vers un des topics
 
 ## Dépannage
 
+### ADB et USB
+
+- **Liste ADB vide.** Regarde si le Quest apparaît dans `lsusb`. Sinon,
+  essaie un autre câble USB de données et branche le casque directement sur
+  un port du PC.
+- **`unauthorized`.** Remets le casque et accepte la demande de débogage USB.
+  Débranche et rebranche le câble si la demande n’apparaît pas.
+- **`no permissions` alors que le Quest est visible dans `lsusb`.** Si ton
+  utilisateur est déjà dans `plugdev` et que le casque apparaît avec
+  l’identifiant constructeur `2833`, ajoute la règle suivante :
+
+```bash
+sudo tee /etc/udev/rules.d/99-quest-adb.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2833", GROUP="plugdev", MODE="0660"
+EOF
+sudo udevadm control --reload-rules
+```
+
+Débranche puis rebranche le Quest et relance `adb kill-server` puis
+`adb devices -l` sans `sudo`.
+
+### Compilation et ROS 2
+
+**La compilation échoue.** Garde le dossier `.build` et relance
+`JOBS=1 ./build-apk.sh 2>&1 | tee build-apk.log`. Si ton journal mentionne
+`ament_cmake_libraries`, `rosidl_adapter`, `rosidl_parser` ou
+`rosidl_default_runtime`, vérifie que tu utilises la version corrigée de
+`build-apk.sh`, qui déclare ces dépendances dans le superbuild.
+
+**`librmw_cyclonedds_cpp.so` introuvable.** Installe
+`ros-humble-rmw-cyclonedds-cpp` sur Ubuntu et recharge
+`/opt/ros/humble/setup.bash` avant de relancer le script de test.
+
+
 **Les topics du Quest n’apparaissent pas.** Vérifie le domaine ROS, le
 pare-feu, la présence du Quest sur le même LAN et l’isolation Wi-Fi. Tu peux
 indiquer l’IPv4 du PC comme pair DDS au casque. Exemple avec l’adresse
@@ -106,7 +176,7 @@ indiquer l’IPv4 du PC comme pair DDS au casque. Exemple avec l’adresse
 ```bash
 adb shell am force-stop org.questros.video
 adb shell am start -n org.questros.video/.MainActivity \
-  --es dds_peer 192.168.1.118 --ei ros_domain_id 0 --ei camera_fps 8
+  --es dds_peer 192.168.1.118 --ei ros_domain_id 63 --ei camera_fps 8
 ```
 
 Si le réseau ne transmet pas le multicast, indique également l’IP du Quest
@@ -140,8 +210,115 @@ avant de la relancer avec d’autres options.
 - `demo_ros2.py` teste la publication du retour et la réception de la caméra.
 - `install-deps.sh` et `build-apk.sh` préparent et génèrent l’APK.
 
-Les scripts et les sources sont livrés pour compilation locale. La chaîne
-Android/ROS 2 et les essais sur un Quest 3S restent à valider sur matériel.
+La boucle vidéo a été testée sur Quest 3S avec Ubuntu 22.04 et ROS 2 Humble.
 
 Références : [Sensors for ROS](https://github.com/sloretz/sensors_for_ros) et
 [Passthrough Camera API](https://developers.meta.com/vr/documentation/native/android/pca-native-overview/).
+
+## Essai des boutons Touch avec des messages Joy
+
+Ce test utilise l’APK de suivi du [fork Oculus Reader pour Quest 3](https://github.com/jborbik/oculus_reader)
+et un pont ROS 2 sur Ubuntu. Garde le câble USB branché et ouvre le suivi au
+premier plan. Le test vise les manettes et s’effectue séparément de la vidéo.
+Le fork décrit la prise en charge du Quest 3 comme bêta. Vérifie le résultat
+sur ton Quest 3S.
+
+Une fois le Quest visible dans `adb devices -l` avec l’état `device`, depuis
+le dossier `quest_ros2_video` :
+
+```bash
+sudo apt install git-lfs
+git clone https://github.com/jborbik/oculus_reader.git ../oculus_reader
+git -C ../oculus_reader lfs pull
+adb install -r -t ../oculus_reader/oculus_reader/APK/teleop-debug.apk
+adb shell am start -n com.rail.oculus.teleop/.MainActivity \
+  -a android.intent.action.MAIN -c android.intent.category.LAUNCHER
+```
+
+Si Android signale un conflit de signature, identifie l’application existante
+avant de la remplacer. Le nom de paquet est `com.rail.oculus.teleop`.
+
+Dans un terminal Ubuntu, démarre le pont :
+
+```bash
+source /opt/ros/humble/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=63
+python3 quest_joy.py
+```
+
+Dans un autre terminal configuré avec le même domaine et le même RMW :
+
+```bash
+ros2 topic echo /quest/controller/right/joy --field buttons
+# Autre terminal ou après Ctrl+C pour la manette gauche :
+ros2 topic echo /quest/controller/left/joy --field buttons
+```
+
+| Index `buttons` | Gauche | Droite |
+|---|---|---|
+| 0 | X | A |
+| 1 | Y | B |
+| 2 | Clic du stick | Clic du stick |
+| 3 | Gâchette index | Gâchette index |
+| 4 | Gâchette de prise | Gâchette de prise |
+
+`axes` contient X et Y du stick, la gâchette index et la gâchette de prise.
+Une valeur `1` dans `buttons` représente un bouton appuyé. Le pont publie
+une fois l’état neutre d’une manette lors d’une perte du flux détectée.
+
+
+## Mode immersif et manettes Touch
+
+Le mode immersif affiche le retour vidéo sur un panneau OpenXR et publie les
+sticks et les boutons directement en DDS. Il partage la capture et les topics
+vidéo avec le mode Android 2D. Le build télécharge le chargeur OpenXR Android
+ARM64 depuis Maven Central.
+
+Ferme l’application avant de changer de mode, puis démarre l’activité XR :
+
+```bash
+adb shell am force-stop org.questros.video
+adb shell am start -n org.questros.video/.XrActivity \
+  -a android.intent.action.MAIN \
+  -c com.oculus.intent.category.VR --ei ros_domain_id 63
+```
+
+Garde le casque porté, l’application au premier plan et les manettes actives.
+Si Horizon OS demande l’autorisation des caméras, accepte-la. La lecture des
+sticks dans OpenXR reste utilisable même si la permission caméra est refusée.
+
+Dans un terminal Ubuntu :
+
+```bash
+source /opt/ros/humble/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export ROS_DOMAIN_ID=63
+ros2 topic echo /quest/controller/right/joy
+```
+
+Bouge le stick droit, clique dessus, puis appuie sur **A** et **B**. L’autre
+topic est `/quest/controller/left/joy`. Chaque message est un
+`sensor_msgs/msg/Joy`. Les axes restent dans l’intervalle OpenXR de −1 à +1.
+
+| Champ | Manette gauche | Manette droite |
+|---|---|---|
+| `axes[0]` | Stick X | Stick X |
+| `axes[1]` | Stick Y | Stick Y |
+| `buttons[0]` | Clic du stick | Clic du stick |
+| `buttons[1]` | X | A |
+| `buttons[2]` | Y | B |
+
+Le nœud publie environ 30 messages par seconde par manette active. Il publie
+un état neutre quand il détecte la perte de la manette ou du focus OpenXR.
+Pour vérifier la vidéo en simultané, lance `python3 demo_ros2.py --publish-raw`
+dans un autre terminal configuré sur le même domaine et le même RMW.
+
+Si l’activité se ferme ou que le panneau reste vide :
+
+```bash
+adb logcat -s QuestRosXR QuestRosVideo OpenXR-Loader AndroidRuntime
+```
+
+Pour revenir à la fenêtre vidéo Android 2D, arrête l’application avec
+`adb shell am force-stop org.questros.video` puis lance `.MainActivity`.

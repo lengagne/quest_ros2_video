@@ -6,6 +6,9 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.net.InetAddresses;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
@@ -17,18 +20,34 @@ import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public final class MainActivity extends Activity {
+public class MainActivity extends Activity {
     static final String LOG = "QuestRosVideo";
     private static final String CAMERA_PERMISSION = "horizonos.permission.HEADSET_CAMERA";
     private static final int REQUEST_CAMERA = 1;
 
-    private static native String nativeStart(int domainId, String peer);
+    private static native String nativeStart(int domainId, String peer, boolean enableJoy);
     private static native void nativeStop();
     static native void nativePublish(byte[] jpeg);
     private static native byte[] nativeTake(int view);
+
+    private static native void nativeRequestXr(boolean enabled);
+    private static native String nativeRunXr(Activity activity);
+    private static native void nativePanel(Bitmap bitmap);
+
+    private Thread xrThread;
+    private Bitmap xrPanel;
+    private final Bitmap[] xrViews = new Bitmap[2];
+    private final Paint panelPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private volatile String panelStatus = "En attente du retour vidéo";
+    private volatile boolean panelDirty = true;
+
+    protected boolean usesOpenXrMode() {
+        return false;
+    }
 
     private TextView status;
     private final ImageView[] views = new ImageView[2];
@@ -87,7 +106,7 @@ public final class MainActivity extends Activity {
         }
         try {
             System.loadLibrary("android-ros");
-            String error = nativeStart(domain, peer);
+            String error = nativeStart(domain, peer, usesOpenXrMode());
             if (error != null) {
                 showStatus("Erreur DDS : " + error);
                 return;
@@ -99,6 +118,22 @@ public final class MainActivity extends Activity {
         }
         started = true;
         showStatus("ROS 2, domaine " + domain + " · En attente du retour vidéo");
+        if (usesOpenXrMode()) {
+            nativeRequestXr(true);
+            xrThread = new Thread(() -> {
+                String error = nativeRunXr(this);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (error != null) {
+                        Toast.makeText(this, "OpenXR : " + error, Toast.LENGTH_LONG).show();
+                    }
+                    finish();
+                });
+            }, "quest-openxr");
+            xrThread.start();
+        }
         displayThread = new HandlerThread("quest-display");
         displayThread.start();
         Handler handler = new Handler(displayThread.getLooper());
@@ -111,6 +146,10 @@ public final class MainActivity extends Activity {
     }
 
     private void updateDisplays() {
+        if (usesOpenXrMode()) {
+            updateXrPanel();
+            return;
+        }
         if (!displayPending.compareAndSet(false, true)) {
             return;
         }
@@ -136,6 +175,51 @@ public final class MainActivity extends Activity {
                 displayPending.set(false);
             }
         });
+    }
+
+    private void updateXrPanel() {
+        boolean changed = panelDirty;
+        panelDirty = false;
+        for (int i = 0; i < xrViews.length; i++) {
+            Bitmap frame = decode(nativeTake(i));
+            if (frame != null) {
+                xrViews[i] = frame;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        if (xrPanel == null) {
+            xrPanel = Bitmap.createBitmap(1024, 512, Bitmap.Config.ARGB_8888);
+        }
+        Canvas canvas = new Canvas(xrPanel);
+        canvas.drawColor(Color.rgb(15, 27, 44));
+        panelPaint.setColor(Color.WHITE);
+        panelPaint.setTextSize(25);
+        canvas.drawText(panelStatus, 22, 33, panelPaint);
+        if (xrViews[0] != null && xrViews[1] != null) {
+            drawPanelImage(canvas, xrViews[0], 0, 512);
+            drawPanelImage(canvas, xrViews[1], 512, 512);
+        } else {
+            Bitmap frame = xrViews[0] != null ? xrViews[0] : xrViews[1];
+            if (frame != null) {
+                drawPanelImage(canvas, frame, 0, 1024);
+            }
+        }
+        nativePanel(xrPanel);
+    }
+
+    private void drawPanelImage(Canvas canvas, Bitmap bitmap, int left, int width) {
+        final int top = 46;
+        final int height = 512 - top;
+        float scale = Math.min((float) width / bitmap.getWidth(),
+                (float) height / bitmap.getHeight());
+        float displayWidth = bitmap.getWidth() * scale;
+        float displayHeight = bitmap.getHeight() * scale;
+        float x = left + (width - displayWidth) / 2;
+        float y = top + (height - displayHeight) / 2;
+        canvas.drawBitmap(bitmap, null, new RectF(x, y, x + displayWidth, y + displayHeight), panelPaint);
     }
 
     private Bitmap decode(byte[] jpeg) {
@@ -191,6 +275,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showStatus(String message) {
+        panelStatus = message;
+        panelDirty = true;
         runOnUiThread(() -> status.setText(message));
     }
 
@@ -206,6 +292,14 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (displayThread != null) {
             displayThread.quitSafely();
+        }
+        if (xrThread != null) {
+            nativeRequestXr(false);
+            try {
+                xrThread.join(1500);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (started) {
             nativeStop();

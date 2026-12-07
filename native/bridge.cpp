@@ -14,18 +14,24 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/joy.hpp>
+
+#include "xr_bridge.hpp"
 
 namespace {
 using Image = sensor_msgs::msg::CompressedImage;
 constexpr auto kMaxJpegBytes = 2 * 1024 * 1024;
 constexpr auto kLogTag = "QuestRosVideo";
+using Joy = sensor_msgs::msg::Joy;
+constexpr std::array<const char *, 2> kJoyTopics = {
+    "/quest/controller/left/joy", "/quest/controller/right/joy"};
 constexpr auto kCameraTopic = "/quest/camera/left/image_raw/compressed";
 constexpr std::array<const char *, 2> kDisplayTopics = {
     "/quest/display/left/compressed", "/quest/display/right/compressed"};
 
 class Bridge {
  public:
-  Bridge(int domain_id, const std::string &peer) {
+  Bridge(int domain_id, const std::string &peer, bool enable_joy) {
     setenv("ROS_LOCALHOST_ONLY", "0", 1);
     if (!peer.empty()) {
       const auto config =
@@ -57,6 +63,12 @@ class Bridge {
             std::lock_guard<std::mutex> lock(images_mutex_);
             latest_[view] = std::move(image);
           });
+    }
+
+    if (enable_joy) {
+      for (std::size_t hand = 0; hand < joy_.size(); ++hand) {
+        joy_[hand] = node_->create_publisher<Joy>(kJoyTopics[hand], rclcpp::QoS(1));
+      }
     }
 
     rclcpp::ExecutorOptions executor_options;
@@ -91,6 +103,16 @@ class Bridge {
     camera_->publish(image);
   }
 
+  void publish_joy(unsigned hand, const std::array<float, 2> &axes,
+                   const std::array<int, 3> &buttons) {
+    if (hand >= joy_.size() || !joy_[hand]) return;
+    Joy joy;
+    joy.header.stamp = node_->now();
+    joy.axes.assign(axes.begin(), axes.end());
+    joy.buttons.assign(buttons.begin(), buttons.end());
+    joy_[hand]->publish(joy);
+  }
+
   Image::ConstSharedPtr take(int view) {
     std::lock_guard<std::mutex> lock(images_mutex_);
     return std::move(latest_.at(view));
@@ -100,6 +122,7 @@ class Bridge {
   rclcpp::Context::SharedPtr context_;
   rclcpp::Node::SharedPtr node_;
   rclcpp::Publisher<Image>::SharedPtr camera_;
+  std::array<rclcpp::Publisher<Joy>::SharedPtr, 2> joy_;
   std::array<rclcpp::Subscription<Image>::SharedPtr, 2> display_;
   std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::mutex images_mutex_;
@@ -111,9 +134,19 @@ std::mutex bridge_mutex;
 std::unique_ptr<Bridge> bridge;
 }  // namespace
 
+void publish_quest_joy(unsigned hand, const std::array<float, 2> &axes,
+                       const std::array<int, 3> &buttons) {
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  try {
+    if (bridge) bridge->publish_joy(hand, axes, buttons);
+  } catch (const std::exception &error) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Joy : %s", error.what());
+  }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_questros_video_MainActivity_nativeStart(
-    JNIEnv *env, jclass, jint domain_id, jstring peer) {
+    JNIEnv *env, jclass, jint domain_id, jstring peer, jboolean enable_joy) {
   const char *chars = env->GetStringUTFChars(peer, nullptr);
   if (!chars) {
     return nullptr;
@@ -124,7 +157,7 @@ Java_org_questros_video_MainActivity_nativeStart(
   std::lock_guard<std::mutex> lock(bridge_mutex);
   try {
     bridge.reset();
-    bridge = std::make_unique<Bridge>(domain_id, peer_ip);
+    bridge = std::make_unique<Bridge>(domain_id, peer_ip, enable_joy == JNI_TRUE);
     return nullptr;
   } catch (const std::exception &error) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "DDS init: %s", error.what());
