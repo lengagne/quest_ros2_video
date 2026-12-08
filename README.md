@@ -16,14 +16,34 @@ une file d’une image. La caméra gauche publie à 8 i/s par défaut. L’image
 horodatée à la publication sur le casque. La version fournie couvre la vidéo
 monoculaire entrante et un affichage mono ou côte à côte.
 
+## Organisation du dépôt
+
+- `quest_app/` contient le code Android/OpenXR et les scripts de compilation.
+- `ros_pkg/meta_quest_bridge/` contient le paquet de lancement ROS 2.
+- `ros_pkg/tools/` contient les scripts de test Ubuntu.
+- L’APK généré se trouve dans `quest_app/out/quest_ros2_video.apk`.
+
+Depuis la racine du dépôt, compile puis lance le paquet ROS 2 :
+
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --base-paths ros_pkg --packages-select meta_quest_bridge
+source install/setup.bash
+ros2 launch meta_quest_bridge quest_tracking.launch.py
+```
+
+Le script de réorganisation copie l’ancienne clé de signature dans
+`quest_app/.build/debug.keystore` si elle est encore disponible. La
+compilation Android recrée son cache au nouvel emplacement.
+
 ## 1. Construire l’APK
 
 Depuis le dossier extrait, sur Ubuntu 22.04 x86-64, dans un terminal sans
 workspace ROS sourcé :
 
 ```bash
-./install-deps.sh
-./build-apk.sh
+bash quest_app/install-deps.sh
+bash quest_app/build-apk.sh
 ```
 
 Sur Ubuntu 22.04, Lark est fourni par `python3-lark` dans le dépôt
@@ -35,13 +55,13 @@ Android. Il t’invite à accepter les licences Android. Android Studio est facu
 Le deuxième récupère l’amont [Sensors for ROS](https://github.com/sloretz/sensors_for_ros)
 à un commit précis, importe les sources Humble et compile `rclcpp` et Cyclone DDS
 pour ARM64. Les révisions importées sont enregistrées dans
-`.build/ros-sources.repos`. Garde ce dossier pendant le développement. Le premier
+`quest_app/.build/ros-sources.repos`. Garde ce dossier pendant le développement. Le premier
 build télécharge plusieurs dépôts et peut être long. Utilise
-`JOBS=2 ./build-apk.sh` si la compilation manque de mémoire.
+`JOBS=2 bash quest_app/build-apk.sh` si la compilation manque de mémoire.
 
 Le SDK est installé par défaut dans `~/Android/quest-ros2-sdk`. Pour réutiliser un
 autre emplacement, définis `ANDROID_HOME` avant les deux scripts. Le résultat
-signé avec une clé de développement locale est `out/quest_ros2_video.apk`.
+signé avec une clé de développement locale est `quest_app/out/quest_ros2_video.apk`.
 
 ## 2. Connecter le Quest et installer l’APK
 
@@ -53,20 +73,20 @@ signé avec une clé de développement locale est `out/quest_ros2_video.apk`.
 
 ```bash
 adb devices -l
-adb install -r out/quest_ros2_video.apk
+adb install -r quest_app/out/quest_ros2_video.apk
 ```
 
 Le Quest doit apparaître avec l’état `device`. Si l’installation affiche
 `Performing Streamed Install` puis échoue sans détail, essaie :
 
 ```bash
-adb install --no-streaming -r out/quest_ros2_video.apk
+adb install --no-streaming -r quest_app/out/quest_ros2_video.apk
 ```
 
 Si le message reste vide, demande le résultat directement à Android :
 
 ```bash
-adb push out/quest_ros2_video.apk /data/local/tmp/quest_ros2_video.apk
+adb push quest_app/out/quest_ros2_video.apk /data/local/tmp/quest_ros2_video.apk
 adb shell pm install -r /data/local/tmp/quest_ros2_video.apk
 ```
 
@@ -87,7 +107,7 @@ local via DDS.
 
 Pour utiliser le domaine 63 aussi en ouvrant **Quest ROS 2 Video** depuis
 **Bibliothèque → Sources inconnues**, remplace la valeur par défaut dans
-`android/MainActivity.java`, puis reconstruis et réinstalle l’APK :
+`quest_app/android/MainActivity.java`, puis reconstruis et réinstalle l’APK :
 
 ```java
 int domain = getIntent().getIntExtra("ros_domain_id", 63);
@@ -108,7 +128,7 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export ROS_DOMAIN_ID=63
 export ROS_LOCALHOST_ONLY=0
 ros2 daemon stop
-python3 demo_ros2.py --publish-raw
+python3 ros_pkg/tools/demo_ros2.py --publish-raw
 ```
 
 La mire animée doit apparaître dans le casque et le terminal doit afficher un
@@ -136,7 +156,7 @@ des JPEG de type `sensor_msgs/msg/CompressedImage` vers un des topics
 
 Ouvre **Quest ROS 2 Video** dans le casque. Si tu utilises
 `quest_tracking.launch.py`, conserve `display:=true`. Arrête la mire
-(`quest-test.sh video` ou `demo_ros2.py`) si elle publie encore sur le
+(`ros_pkg/tools/quest-test.sh video` ou `ros_pkg/tools/demo_ros2.py`) si elle publie encore sur le
 topic de retour. Le PC et le Quest doivent utiliser le domaine ROS 2 63
 et être joignables sur le réseau local.
 
@@ -199,11 +219,11 @@ Débranche puis rebranche le Quest et relance `adb kill-server` puis
 
 ### Compilation et ROS 2
 
-**La compilation échoue.** Garde le dossier `.build` et relance
-`JOBS=1 ./build-apk.sh 2>&1 | tee build-apk.log`. Si ton journal mentionne
+**La compilation échoue.** Garde le dossier `quest_app/.build` et relance
+`JOBS=1 bash quest_app/build-apk.sh 2>&1 | tee build-apk.log`. Si ton journal mentionne
 `ament_cmake_libraries`, `rosidl_adapter`, `rosidl_parser` ou
 `rosidl_default_runtime`, vérifie que tu utilises la version corrigée de
-`build-apk.sh`, qui déclare ces dépendances dans le superbuild.
+`quest_app/build-apk.sh`, qui déclare ces dépendances dans le superbuild.
 
 **`librmw_cyclonedds_cpp.so` introuvable.** Installe
 `ros-humble-rmw-cyclonedds-cpp` sur Ubuntu et recharge
@@ -247,10 +267,10 @@ avant de la relancer avec d’autres options.
 
 ## Structure et vérification
 
-- `android/` contient l’activité, la capture Camera2 et l’affichage.
-- `native/` contient le nœud ROS 2 C++ et l’interface JNI.
-- `demo_ros2.py` teste la publication du retour et la réception de la caméra.
-- `install-deps.sh` et `build-apk.sh` préparent et génèrent l’APK.
+- `quest_app/android/` contient l’activité, la capture Camera2 et l’affichage.
+- `quest_app/native/` contient le nœud ROS 2 C++ et l’interface JNI.
+- `ros_pkg/tools/demo_ros2.py` teste la publication du retour et la réception de la caméra.
+- `quest_app/install-deps.sh` et `quest_app/build-apk.sh` préparent et génèrent l’APK.
 
 La boucle vidéo a été testée sur Quest 3S avec Ubuntu 22.04 et ROS 2 Humble.
 
@@ -286,7 +306,7 @@ Dans un terminal Ubuntu, démarre le pont :
 source /opt/ros/humble/setup.bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export ROS_DOMAIN_ID=63
-python3 quest_joy.py
+python3 ros_pkg/tools/quest_joy.py
 ```
 
 Dans un autre terminal configuré avec le même domaine et le même RMW :

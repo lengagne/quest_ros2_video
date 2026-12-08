@@ -1,3 +1,9 @@
 out
 .build
 build-apk.log
+
+/quest_app/.build/
+/quest_app/out/
+/build/
+/install/
+/log/
