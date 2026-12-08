@@ -71,10 +71,15 @@ def generate_launch_description():
             ),
         ],
     )
+    sign_parameters = ('left_lift_sign', 'right_lift_sign', 'left_wrist_sign', 'right_wrist_sign')
     teleop = Node(
         package='pepper_quest_sim', executable='arm_teleop', output='screen',
         condition=IfCondition(arg('teleop')),
-        parameters=[{'control_mode': arg('control_mode')}],
+        parameters=[{
+            'control_mode': arg('control_mode'),
+            'pose_reference': arg('pose_reference'),
+            **{name: ParameterValue(arg(name), value_type=int) for name in sign_parameters},
+        }],
     )
     head = Node(
         package='pepper_quest_sim', executable='head_gaze', output='screen',
@@ -93,7 +98,10 @@ def generate_launch_description():
         DeclareLaunchArgument('CameraTopic', default_value='/CameraTop/image_raw'),
         DeclareLaunchArgument('video_fps', default_value='12.0'),
         DeclareLaunchArgument('display_side', default_value='left', choices=['left', 'right']),
-        DeclareLaunchArgument('control_mode', default_value='joy', choices=['pose', 'joy']),
+        DeclareLaunchArgument('control_mode', default_value='pose', choices=['pose', 'joy']),
+        DeclareLaunchArgument('pose_reference', default_value='local', choices=['local', 'reset']),
+        *(DeclareLaunchArgument(name, default_value='1', choices=['1', '-1'])
+          for name in sign_parameters),
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
         SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp'),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '0'),

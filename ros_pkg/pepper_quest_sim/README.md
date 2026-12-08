@@ -105,8 +105,8 @@ gauche ou droite pour activer le bras correspondant.
 
 En mode `pose`, le nœud mémorise la pose de la manette et les angles du bras à
 chaque appui. Bouger la manette vers le haut ou latéralement modifie l’épaule,
-la déplacer vers l’avant ou l’arrière modifie le coude, et la faire pivoter en
-lacet modifie le poignet. Il s’agit d’une correspondance par articulation
+la déplacer vers l’avant ou l’arrière modifie le coude, et la faire rouler autour
+de son axe longitudinal modifie la rotation de la paume. Il s’agit d’une correspondance par articulation
 dans les axes de la pose reçue. Le bras ne calcule pas une trajectoire
 cartésienne de l’effecteur.
 
@@ -115,8 +115,29 @@ l’épaule. Tu peux ainsi essayer la simulation avec un APK qui publie déjà
 les gâchettes et les sticks.
 
 Relâcher la gâchette arrête le mouvement commandé. Une perte des échantillons
-et le recentrage d’une manette imposent de relâcher avant de reprendre.
+impose de relâcher avant de reprendre. En mode `pose_reference:=reset`,
+le recentrage d’une manette impose également de relâcher.
 Les angles sont bornés aux limites des articulations de la simulation.
+
+## Régler le sens des bras
+
+En mode pose, `pose_reference:=local` utilise les topics `pose_local` du
+dernier APK. Lever la manette est ainsi mesuré selon la verticale du Quest,
+même si la main a été recentrée dans une autre orientation. Pour un APK
+plus ancien, utilise `pose_reference:=reset` et garde la manette dans une
+orientation neutre lors du recentrage.
+
+Les paramètres `left_lift_sign` et `right_lift_sign` inversent le mouvement
+vertical du bras correspondant quand ils valent `-1`. Ils agissent aussi
+sur l’axe vertical du stick. En mode pose, `left_wrist_sign` et
+`right_wrist_sign` inversent la rotation du poignet. Les quatre signes
+valent `1` par défaut. Tu peux inverser les deux signes des mouvements
+qui posent problème, par exemple :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py control_mode:=pose \
+  right_wrist_sign:=-1 left_lift_sign:=-1
+```
 
 ## Vérifier
 
