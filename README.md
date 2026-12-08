@@ -350,3 +350,20 @@ Avec le domaine 63 et Cyclone DDS déjà configurés sur Ubuntu :
 ros2 topic echo /quest/controller/right/joy --field axes
 ros2 topic echo /quest/controller/right/twist
 ```
+
+
+## Lancement direct depuis le Quest
+
+Ouvre **Quest ROS 2 Video** dans **Bibliothèque → Sources inconnues**.
+L’icône ouvre le mode immersif sur le domaine ROS 2 63. Le PC et le Quest
+doivent être sur le même réseau. Le câble USB sert à installer le nouvel APK.
+
+Depuis Ubuntu, pour vérifier les manettes ou la vidéo :
+
+```bash
+./quest-test.sh joy right
+./quest-test.sh twist left
+./quest-test.sh video
+```
+
+Lance les tests dans des terminaux séparés si tu veux les faire en parallèle.

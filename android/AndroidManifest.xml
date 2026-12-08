@@ -19,13 +19,9 @@
         android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
             android:screenOrientation="landscape">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
         </activity>
         <activity android:name=".XrActivity" android:exported="true"
-            android:label="Quest ROS 2 Video XR" android:launchMode="singleTask"
+            android:label="Quest ROS 2 Video" android:launchMode="singleTask"
             android:process=":openxr"
             android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode|density"
             android:resizeableActivity="false" android:screenOrientation="landscape"
