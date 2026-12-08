@@ -51,6 +51,10 @@ class XrPanel {
   ~XrPanel() {
     neutralize();
     if (swapchain_ != XR_NULL_HANDLE) xrDestroySwapchain(swapchain_);
+    for (auto space : grip_spaces_) {
+      if (space != XR_NULL_HANDLE) xrDestroySpace(space);
+    }
+    if (local_ != XR_NULL_HANDLE) xrDestroySpace(local_);
     if (view_ != XR_NULL_HANDLE) xrDestroySpace(view_);
     if (session_ != XR_NULL_HANDLE) xrDestroySession(session_);
     if (action_set_ != XR_NULL_HANDLE) xrDestroyActionSet(action_set_);
@@ -111,6 +115,8 @@ class XrPanel {
     space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     space_info.poseInReferenceSpace.orientation.w = 1.0f;
     XR_CHECK(xrCreateReferenceSpace(session_, &space_info, &view_));
+    space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    XR_CHECK(xrCreateReferenceSpace(session_, &space_info, &local_));
     create_actions();
     create_swapchain();
   }
@@ -135,14 +141,6 @@ class XrPanel {
         continue;
       }
 
-      if (focused_ && requested.load()) {
-        if (Clock::now() >= next_joy_) {
-          poll_actions();
-          next_joy_ = Clock::now() + 33ms;
-        }
-      } else {
-        neutralize();
-      }
       frame();
     }
   }
@@ -198,6 +196,9 @@ class XrPanel {
     std::strcpy(set_info.localizedActionSetName, "Quest controllers");
     XR_CHECK(xrCreateActionSet(instance_, &set_info, &action_set_));
     stick_ = action("stick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT);
+    index_trigger_ = action("index_trigger", "Index trigger", XR_ACTION_TYPE_FLOAT_INPUT);
+    squeeze_ = action("squeeze", "Grip trigger", XR_ACTION_TYPE_FLOAT_INPUT);
+    grip_pose_ = action("grip_pose", "Grip pose", XR_ACTION_TYPE_POSE_INPUT);
     buttons_ = {
         action("stick_click", "Thumbstick click", XR_ACTION_TYPE_BOOLEAN_INPUT),
         action("primary", "Primary button", XR_ACTION_TYPE_BOOLEAN_INPUT),
@@ -206,6 +207,12 @@ class XrPanel {
     const XrActionSuggestedBinding bindings[] = {
         {stick_, path("/user/hand/left/input/thumbstick")},
         {stick_, path("/user/hand/right/input/thumbstick")},
+        {index_trigger_, path("/user/hand/left/input/trigger/value")},
+        {index_trigger_, path("/user/hand/right/input/trigger/value")},
+        {squeeze_, path("/user/hand/left/input/squeeze/value")},
+        {squeeze_, path("/user/hand/right/input/squeeze/value")},
+        {grip_pose_, path("/user/hand/left/input/grip/pose")},
+        {grip_pose_, path("/user/hand/right/input/grip/pose")},
         {buttons_[0], path("/user/hand/left/input/thumbstick/click")},
         {buttons_[0], path("/user/hand/right/input/thumbstick/click")},
         {buttons_[1], path("/user/hand/left/input/x/click")},
@@ -223,6 +230,14 @@ class XrPanel {
     attach.countActionSets = 1;
     attach.actionSets = &action_set_;
     XR_CHECK(xrAttachSessionActionSets(session_, &attach));
+
+    for (unsigned hand = 0; hand < hands_.size(); ++hand) {
+      XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+      space_info.action = grip_pose_;
+      space_info.subactionPath = hands_[hand];
+      space_info.poseInActionSpace.orientation.w = 1.0f;
+      XR_CHECK(xrCreateActionSpace(session_, &space_info, &grip_spaces_[hand]));
+    }
   }
 
   void create_swapchain() {
@@ -295,7 +310,7 @@ class XrPanel {
     }
   }
 
-  void poll_actions() {
+  void poll_actions(XrTime display_time) {
     XrActiveActionSet active_set{action_set_, XR_NULL_PATH};
     XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
     sync.countActiveActionSets = 1;
@@ -313,11 +328,24 @@ class XrPanel {
       get.action = stick_;
       XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
       XR_CHECK(xrGetActionStateVector2f(session_, &get, &stick));
-      std::array<float, 2> axes{};
-      if (stick.isActive) axes = {stick.currentState.x, stick.currentState.y};
+      std::array<float, 4> axes{};
+      if (stick.isActive) {
+        axes[0] = stick.currentState.x;
+        axes[1] = stick.currentState.y;
+      }
 
       std::array<int, 3> pressed{};
       bool connected = stick.isActive;
+      const std::array<XrAction, 2> triggers{index_trigger_, squeeze_};
+      for (unsigned trigger = 0; trigger < triggers.size(); ++trigger) {
+        get.action = triggers[trigger];
+        XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
+        XR_CHECK(xrGetActionStateFloat(session_, &get, &state));
+        if (state.isActive) {
+          axes[trigger + 2] = std::clamp(state.currentState, 0.0f, 1.0f);
+          connected = true;
+        }
+      }
       for (unsigned button = 0; button < buttons_.size(); ++button) {
         get.action = buttons_[button];
         XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -327,7 +355,26 @@ class XrPanel {
       }
       if (connected || active_[hand]) publish_quest_joy(hand, axes, pressed);
       active_[hand] = connected;
+      get.action = grip_pose_;
+      XrActionStatePose grip{XR_TYPE_ACTION_STATE_POSE};
+      XR_CHECK(xrGetActionStatePose(session_, &get, &grip));
+      if (grip.isActive) publish_velocity(hand, display_time);
     }
+  }
+
+  void publish_velocity(unsigned hand, XrTime display_time) {
+    XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    location.next = &velocity;
+    const auto result = xrLocateSpace(grip_spaces_[hand], local_, display_time, &location);
+    constexpr XrSpaceVelocityFlags both =
+        XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+    if (XR_FAILED(result) || (velocity.velocityFlags & both) != both) return;
+
+    // OpenXR LOCAL: right, up, back. ROS local: forward, left, up.
+    const auto &v = velocity.linearVelocity;
+    const auto &w = velocity.angularVelocity;
+    publish_quest_twist(hand, {-v.z, -v.x, v.y}, {-w.z, -w.x, w.y});
   }
 
   void neutralize() {
@@ -374,6 +421,15 @@ class XrPanel {
     XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
     XR_CHECK(xrBeginFrame(session_, &begin));
 
+    if (focused_ && requested.load()) {
+      if (Clock::now() >= next_joy_) {
+        poll_actions(state.predictedDisplayTime);
+        next_joy_ = Clock::now() + 33ms;
+      }
+    } else {
+      neutralize();
+    }
+
     XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
     panel.space = view_;
     panel.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -406,9 +462,14 @@ class XrPanel {
   XrSystemId system_ = XR_NULL_SYSTEM_ID;
   XrSession session_ = XR_NULL_HANDLE;
   XrSpace view_ = XR_NULL_HANDLE;
+  XrSpace local_ = XR_NULL_HANDLE;
+  std::array<XrSpace, 2> grip_spaces_{};
   XrSwapchain swapchain_ = XR_NULL_HANDLE;
   XrActionSet action_set_ = XR_NULL_HANDLE;
   XrAction stick_ = XR_NULL_HANDLE;
+  XrAction index_trigger_ = XR_NULL_HANDLE;
+  XrAction squeeze_ = XR_NULL_HANDLE;
+  XrAction grip_pose_ = XR_NULL_HANDLE;
   std::array<XrAction, 3> buttons_{};
   std::array<XrPath, 2> hands_{};
   std::array<bool, 2> active_{};

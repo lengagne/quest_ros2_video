@@ -322,3 +322,31 @@ adb logcat -s QuestRosXR QuestRosVideo OpenXR-Loader AndroidRuntime
 
 Pour revenir à la fenêtre vidéo Android 2D, arrête l’application avec
 `adb shell am force-stop org.questros.video` puis lance `.MainActivity`.
+
+
+## Gâchettes et vitesses des manettes
+
+En mode OpenXR, chaque message Joy ajoute deux axes aux axes existants :
+
+| Axe | Mesure |
+|---|---|
+| 0 | Stick X, de −1 à +1 |
+| 1 | Stick Y, de −1 à +1 |
+| 2 | Gâchette index, de 0 à 1 |
+| 3 | Gâchette de prise, de 0 à 1 |
+
+Les boutons restent dans le même ordre. Les vitesses des deux manettes sont
+publiées en `geometry_msgs/msg/TwistStamped` sur `/quest/controller/left/twist`
+et `/quest/controller/right/twist`. Le repère `quest_local` correspond au
+repère local OpenXR converti en axes ROS, avec X vers l’avant, Y vers la
+gauche et Z vers le haut. Les vitesses linéaires sont en m/s et les vitesses
+angulaires en rad/s. Le stamp indique l’heure de publication par le Quest.
+Le topic Twist ne produit de mesure que si OpenXR fournit les deux vitesses.
+Aucune transformation TF n’est publiée par cette mise à jour.
+
+Avec le domaine 63 et Cyclone DDS déjà configurés sur Ubuntu :
+
+```bash
+ros2 topic echo /quest/controller/right/joy --field axes
+ros2 topic echo /quest/controller/right/twist
+```

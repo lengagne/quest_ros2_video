@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/joy.hpp>
@@ -23,8 +24,11 @@ using Image = sensor_msgs::msg::CompressedImage;
 constexpr auto kMaxJpegBytes = 2 * 1024 * 1024;
 constexpr auto kLogTag = "QuestRosVideo";
 using Joy = sensor_msgs::msg::Joy;
+using Twist = geometry_msgs::msg::TwistStamped;
 constexpr std::array<const char *, 2> kJoyTopics = {
     "/quest/controller/left/joy", "/quest/controller/right/joy"};
+constexpr std::array<const char *, 2> kTwistTopics = {
+    "/quest/controller/left/twist", "/quest/controller/right/twist"};
 constexpr auto kCameraTopic = "/quest/camera/left/image_raw/compressed";
 constexpr std::array<const char *, 2> kDisplayTopics = {
     "/quest/display/left/compressed", "/quest/display/right/compressed"};
@@ -68,6 +72,7 @@ class Bridge {
     if (enable_joy) {
       for (std::size_t hand = 0; hand < joy_.size(); ++hand) {
         joy_[hand] = node_->create_publisher<Joy>(kJoyTopics[hand], rclcpp::QoS(1));
+        twist_[hand] = node_->create_publisher<Twist>(kTwistTopics[hand], rclcpp::QoS(1));
       }
     }
 
@@ -103,7 +108,7 @@ class Bridge {
     camera_->publish(image);
   }
 
-  void publish_joy(unsigned hand, const std::array<float, 2> &axes,
+  void publish_joy(unsigned hand, const std::array<float, 4> &axes,
                    const std::array<int, 3> &buttons) {
     if (hand >= joy_.size() || !joy_[hand]) return;
     Joy joy;
@@ -111,6 +116,21 @@ class Bridge {
     joy.axes.assign(axes.begin(), axes.end());
     joy.buttons.assign(buttons.begin(), buttons.end());
     joy_[hand]->publish(joy);
+  }
+
+  void publish_twist(unsigned hand, const std::array<float, 3> &linear,
+                     const std::array<float, 3> &angular) {
+    if (hand >= twist_.size() || !twist_[hand]) return;
+    Twist message;
+    message.header.stamp = node_->now();
+    message.header.frame_id = "quest_local";
+    message.twist.linear.x = linear[0];
+    message.twist.linear.y = linear[1];
+    message.twist.linear.z = linear[2];
+    message.twist.angular.x = angular[0];
+    message.twist.angular.y = angular[1];
+    message.twist.angular.z = angular[2];
+    twist_[hand]->publish(message);
   }
 
   Image::ConstSharedPtr take(int view) {
@@ -123,6 +143,7 @@ class Bridge {
   rclcpp::Node::SharedPtr node_;
   rclcpp::Publisher<Image>::SharedPtr camera_;
   std::array<rclcpp::Publisher<Joy>::SharedPtr, 2> joy_;
+  std::array<rclcpp::Publisher<Twist>::SharedPtr, 2> twist_;
   std::array<rclcpp::Subscription<Image>::SharedPtr, 2> display_;
   std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::mutex images_mutex_;
@@ -134,13 +155,23 @@ std::mutex bridge_mutex;
 std::unique_ptr<Bridge> bridge;
 }  // namespace
 
-void publish_quest_joy(unsigned hand, const std::array<float, 2> &axes,
+void publish_quest_joy(unsigned hand, const std::array<float, 4> &axes,
                        const std::array<int, 3> &buttons) {
   std::lock_guard<std::mutex> lock(bridge_mutex);
   try {
     if (bridge) bridge->publish_joy(hand, axes, buttons);
   } catch (const std::exception &error) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Joy : %s", error.what());
+  }
+}
+
+void publish_quest_twist(unsigned hand, const std::array<float, 3> &linear,
+                         const std::array<float, 3> &angular) {
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  try {
+    if (bridge) bridge->publish_twist(hand, linear, angular);
+  } catch (const std::exception &error) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Twist : %s", error.what());
   }
 }
 
