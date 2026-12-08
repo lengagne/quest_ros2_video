@@ -413,6 +413,7 @@ class XrPanel {
     if (XR_FAILED(xrLocateSpace(grip_spaces_[hand], local_, display_time, &location))) return;
 
     if ((features_ & QuestHandPose) && pose_valid(location)) {
+      publish_quest_pose(hand + 3, to_ros(location.pose.position), to_ros(location.pose.orientation));
       const bool reset = take_quest_pose_reset(hand);
       if (reset || !has_origin_[hand]) {
         origins_[hand] = location.pose;

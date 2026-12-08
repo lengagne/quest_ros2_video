@@ -29,10 +29,11 @@ constexpr auto kLogTag = "QuestRosVideo";
 using Joy = sensor_msgs::msg::Joy;
 using Pose = geometry_msgs::msg::PoseStamped;
 using Empty = std_msgs::msg::Empty;
-constexpr std::array<const char *, 3> kPoseTopics = {
-    "/quest/controller/left/pose", "/quest/controller/right/pose", "/quest/head/pose"};
-constexpr std::array<const char *, 3> kPoseFrames = {
-    "quest_left_reset", "quest_right_reset", "quest_local"};
+constexpr std::array<const char *, 5> kPoseTopics = {
+    "/quest/controller/left/pose", "/quest/controller/right/pose", "/quest/head/pose",
+    "/quest/controller/left/pose_local", "/quest/controller/right/pose_local"};
+constexpr std::array<const char *, 5> kPoseFrames = {
+    "quest_left_reset", "quest_right_reset", "quest_local", "quest_local", "quest_local"};
 constexpr std::array<const char *, 2> kResetTopics = {
     "/quest/controller/left/reset_pose", "/quest/controller/right/reset_pose"};
 using Twist = geometry_msgs::msg::TwistStamped;
@@ -97,6 +98,8 @@ class Bridge {
       }
       if (features & QuestHandPose) {
         poses_[hand] = node_->create_publisher<Pose>(kPoseTopics[hand], rclcpp::QoS(1));
+        poses_[hand + 3] =
+            node_->create_publisher<Pose>(kPoseTopics[hand + 3], rclcpp::QoS(1));
         resets_[hand] = node_->create_subscription<Empty>(
             kResetTopics[hand], rclcpp::QoS(1), [this, hand](Empty::ConstSharedPtr) {
               reset_requested_[hand].store(true);
@@ -196,7 +199,7 @@ class Bridge {
   std::array<rclcpp::Publisher<Image>::SharedPtr, 2> cameras_;
   std::array<rclcpp::Publisher<Joy>::SharedPtr, 2> joy_;
   std::array<rclcpp::Publisher<Twist>::SharedPtr, 2> twist_;
-  std::array<rclcpp::Publisher<Pose>::SharedPtr, 3> poses_;
+  std::array<rclcpp::Publisher<Pose>::SharedPtr, kPoseTopics.size()> poses_;
   std::array<std::atomic<bool>, 2> reset_requested_{{false, false}};
   std::array<rclcpp::Subscription<Empty>::SharedPtr, 2> resets_;
   std::array<rclcpp::Subscription<Image>::SharedPtr, 2> display_;

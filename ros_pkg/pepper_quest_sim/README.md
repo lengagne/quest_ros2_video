@@ -57,8 +57,9 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py start_quest:=true
 | `bottom_video` | `false` | Afficher les deux vues simultanément |
 | `initial_camera` | `top` | Caméra affichée au démarrage en mode une vue |
 | `teleop` | `true` | Activer le pont des bras |
+| `head_tracking` | `true` | Suivre le casque et viser la main gauche |
 | `start_quest` | `false` | Démarrer l’APK par ADB |
-| `control_mode` | `pose` | Déplacements des manettes, ou `joy` pour les sticks |
+| `control_mode` | `joy` | Sticks, ou `pose` pour la correspondance par déplacement |
 | `camera_topic` | `/camera_top/image_raw` | Entrée vidéo depuis Gazebo |
 | `display_side` | `left` | Vue de retour `left` ou `right` |
 | `video_fps` | `12.0` | Cadence maximale des JPEG |
@@ -80,6 +81,21 @@ Avec les réglages par défaut, le haut arrive à gauche et le bas à droite.
 La caméra basse utilise `/camera_bottom/image_raw`. Dans ce mode, B est inactif.
 L’option `video:=false`
 coupe les deux flux.
+
+## Suivi du regard vers la main gauche
+
+Avec la mise à jour des poses locales dans l’APK, le nœud compare
+`/quest/head/pose` et `/quest/controller/left/pose_local` dans le repère
+commun `quest_local`. Oriente le casque vers ta main gauche tenue devant
+toi. Quand elle entre dans le cône de visée, Pepper oriente sa tête vers son
+repère TF `l_gripper`. Hors de ce cône, la tête suit l’orientation du casque
+par rapport à la première pose reçue. Regarde droit devant au lancement
+pour définir cette référence.
+
+La direction est celle du casque. Le test détecte donc un mouvement de la tête.
+Les angles restent dans les limites des articulations de Pepper, y compris si
+sa main est trop basse pour être visée exactement. Utilise
+`head_tracking:=false` pour couper ce nœud.
 
 ## Utiliser les bras
 

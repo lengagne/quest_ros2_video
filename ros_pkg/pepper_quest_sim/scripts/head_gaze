@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Aim Pepper at its left hand when the user points their headset at their left hand."""
+
+import math
+import time
+
+import rclpy
+from builtin_interfaces.msg import Duration
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from sensor_msgs.msg import JointState
+from tf2_ros import Buffer, TransformException, TransformListener
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+
+JOINTS = ('HeadYaw', 'HeadPitch')
+LIMITS = ((-2.08567, 2.08567), (-0.706858, 0.637045))
+LOCAL_FRAME = 'quest_local'
+
+
+def clamp(value, lower, upper):
+    return min(upper, max(lower, value))
+
+
+def angles(direction):
+    x, y, z = direction
+    return math.atan2(y, x), math.atan2(-z, math.hypot(x, y))
+
+
+def forward(quaternion):
+    entries = (quaternion.x, quaternion.y, quaternion.z, quaternion.w)
+    norm = math.hypot(*entries)
+    if not math.isfinite(norm) or norm < 1e-6:
+        return None
+    x, y, z, w = (value / norm for value in entries)
+    return 1 - 2 * (y*y + z*z), 2 * (x*y + z*w), 2 * (x*z - y*w)
+
+
+def looking_at(direction, head, hand, threshold):
+    delta = tuple(target - origin for target, origin in zip(hand, head))
+    distance = math.hypot(*delta)
+    if not 0.12 <= distance <= 1.5:
+        return False
+    return sum(a * b for a, b in zip(direction, delta)) >= threshold * distance
+
+
+class PepperHeadGaze(Node):
+    def __init__(self):
+        super().__init__('pepper_quest_head_gaze')
+        self.head = None
+        self.hand = None
+        self.joints = None
+        self.initial_angles = None
+        self.target = None
+        self.on_hand = False
+        self.timeout = 0.35
+        self.last_tick = time.monotonic()
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, self)
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.subs = [
+            self.create_subscription(PoseStamped, '/quest/head/pose', self.read_head, qos),
+            self.create_subscription(PoseStamped, '/quest/controller/left/pose_local',
+                                     self.read_hand, qos),
+            self.create_subscription(JointState, '/joint_states', self.read_joints, qos),
+        ]
+        self.output = self.create_publisher(JointTrajectory, '/head_controller/joint_trajectory', 1)
+        self.timer = self.create_timer(0.05, self.tick)
+
+    @staticmethod
+    def position(message):
+        p = message.pose.position
+        values = (p.x, p.y, p.z)
+        if message.header.frame_id != LOCAL_FRAME or not all(map(math.isfinite, values)):
+            return None
+        return values
+
+    def read_head(self, message):
+        point = self.position(message)
+        direction = forward(message.pose.orientation)
+        self.head = (time.monotonic(), point, direction) if point and direction else None
+
+    def read_hand(self, message):
+        point = self.position(message)
+        self.hand = (time.monotonic(), point) if point else None
+
+    def read_joints(self, message):
+        positions = dict(zip(message.name, message.position))
+        if all(joint in positions and math.isfinite(positions[joint]) for joint in JOINTS):
+            self.joints = (time.monotonic(), tuple(positions[joint] for joint in JOINTS))
+
+    def aim_at_pepper_hand(self):
+        try:
+            hand = self.buffer.lookup_transform('torso', 'l_gripper', Time()).transform.translation
+            neck = self.buffer.lookup_transform('torso', 'Neck', Time()).transform.translation
+        except TransformException:
+            self.get_logger().warning(
+                'TF torso → l_gripper ou torso → Neck indisponible.', throttle_duration_sec=5.0,
+            )
+            return None
+        return angles((hand.x - neck.x, hand.y - neck.y, hand.z - neck.z))
+
+    def tick(self):
+        now = time.monotonic()
+        step = 0.75 * min(now - self.last_tick, 0.05)
+        self.last_tick = now
+        if not self.head or not self.joints or (
+            now - min(self.head[0], self.joints[0]) > self.timeout
+        ):
+            self.target = None
+            self.on_hand = False
+            return
+
+        _, head, direction = self.head
+        yaw, pitch = angles(direction)
+        if self.initial_angles is None:
+            self.initial_angles = (yaw, pitch)
+        threshold = math.cos(math.radians(24 if self.on_hand else 16))
+        on_hand = bool(self.hand and now - self.hand[0] <= self.timeout
+                       and looking_at(direction, head, self.hand[1], threshold))
+        if on_hand != self.on_hand:
+            self.on_hand = on_hand
+            self.get_logger().info('Regard vers la main gauche' if on_hand else 'Suivi du casque')
+
+        desired = self.aim_at_pepper_hand() if on_hand else None
+        if desired is None:
+            desired = (math.remainder(yaw - self.initial_angles[0], 2 * math.pi),
+                       pitch - self.initial_angles[1])
+        previous = self.target if self.target is not None else self.joints[1]
+        self.target = tuple(
+            clamp(old + clamp(new - old, -step, step), low, high)
+            for old, new, (low, high) in zip(previous, desired, LIMITS)
+        )
+        message = JointTrajectory()
+        message.joint_names = list(JOINTS)
+        point = JointTrajectoryPoint()
+        point.positions = list(self.target)
+        point.time_from_start = Duration(nanosec=125_000_000)
+        message.points = [point]
+        self.output.publish(message)
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = PepperHeadGaze()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -28,7 +28,7 @@ def generate_launch_description():
         ])),
         condition=IfCondition(arg('start_quest')),
         launch_arguments={
-            'camera': 'false', 'display': arg('video'), 'head_pose': 'false',
+            'camera': 'false', 'display': arg('video'), 'head_pose': arg('head_tracking'),
             'controller_twist': 'false', 'controller_pose': 'true', 'joy': 'true',
             'ros_domain_id': arg('ros_domain_id'),
         }.items(),
@@ -76,6 +76,10 @@ def generate_launch_description():
         condition=IfCondition(arg('teleop')),
         parameters=[{'control_mode': arg('control_mode')}],
     )
+    head = Node(
+        package='pepper_quest_sim', executable='head_gaze', output='screen',
+        condition=IfCondition(arg('head_tracking')),
+    )
     return LaunchDescription([
         DeclareLaunchArgument('gui', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
@@ -83,12 +87,13 @@ def generate_launch_description():
         DeclareLaunchArgument('bottom_video', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('initial_camera', default_value='top', choices=['top', 'bottom']),
         DeclareLaunchArgument('teleop', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('head_tracking', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('start_quest', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('ros_domain_id', default_value='63'),
         DeclareLaunchArgument('CameraTopic', default_value='/CameraTop/image_raw'),
         DeclareLaunchArgument('video_fps', default_value='12.0'),
         DeclareLaunchArgument('display_side', default_value='left', choices=['left', 'right']),
-        DeclareLaunchArgument('control_mode', default_value='pose', choices=['pose', 'joy']),
+        DeclareLaunchArgument('control_mode', default_value='joy', choices=['pose', 'joy']),
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
         SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp'),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '0'),
@@ -104,5 +109,6 @@ def generate_launch_description():
         simulation,
         cameras,
         teleop,
+        head,
         quest,
     ])
