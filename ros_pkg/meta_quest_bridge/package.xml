@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>meta_quest_bridge</name>
+  <version>0.1.0</version>
+  <description>Launch the native Quest ROS 2 OpenXR application with selectable features.</description>
+  <maintainer email="maintainer@example.com">Local maintainer</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -132,6 +132,48 @@ Pour afficher une image provenant d’un autre nœud, arrête la mire et publie
 des JPEG de type `sensor_msgs/msg/CompressedImage` vers un des topics
 `/quest/display/` ci-dessus.
 
+## Afficher la webcam du PC dans le Quest
+
+Ouvre **Quest ROS 2 Video** dans le casque. Si tu utilises
+`quest_tracking.launch.py`, conserve `display:=true`. Arrête la mire
+(`quest-test.sh video` ou `demo_ros2.py`) si elle publie encore sur le
+topic de retour. Le PC et le Quest doivent utiliser le domaine ROS 2 63
+et être joignables sur le réseau local.
+
+Sur Ubuntu, installe les paquets nécessaires :
+
+```bash
+sudo apt install ros-humble-usb-cam ros-humble-image-transport \
+  ros-humble-compressed-image-transport
+```
+
+**Terminal 1 — démarrer la webcam du PC**
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=63 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 run usb_cam usb_cam_node_exe
+```
+
+**Terminal 2 — compresser le flux et l’envoyer au Quest**
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=63 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 run image_transport republish raw compressed --ros-args \
+  -r in:=/image_raw \
+  -r out/compressed:=/quest/display/left/compressed
+```
+
+Si le pilote publie sous `/usb_cam/image_raw`, remplace `in:=/image_raw`
+par `in:=/usb_cam/image_raw`. La commande `ros2 topic list -t` permet de
+repérer le topic brut, de type `sensor_msgs/msg/Image`.
+
+Pour afficher le flux dans la deuxième vue, utilise
+`/quest/display/right/compressed` comme destination. Si le casque reste
+en attente, vérifie que des JPEG arrivent sur le topic de retour avec
+`ros2 topic hz /quest/display/left/compressed`.
+
 ## Dépannage
 
 ### ADB et USB
@@ -266,104 +308,3 @@ ros2 topic echo /quest/controller/left/joy --field buttons
 `axes` contient X et Y du stick, la gâchette index et la gâchette de prise.
 Une valeur `1` dans `buttons` représente un bouton appuyé. Le pont publie
 une fois l’état neutre d’une manette lors d’une perte du flux détectée.
-
-
-## Mode immersif et manettes Touch
-
-Le mode immersif affiche le retour vidéo sur un panneau OpenXR et publie les
-sticks et les boutons directement en DDS. Il partage la capture et les topics
-vidéo avec le mode Android 2D. Le build télécharge le chargeur OpenXR Android
-ARM64 depuis Maven Central.
-
-Ferme l’application avant de changer de mode, puis démarre l’activité XR :
-
-```bash
-adb shell am force-stop org.questros.video
-adb shell am start -n org.questros.video/.XrActivity \
-  -a android.intent.action.MAIN \
-  -c com.oculus.intent.category.VR --ei ros_domain_id 63
-```
-
-Garde le casque porté, l’application au premier plan et les manettes actives.
-Si Horizon OS demande l’autorisation des caméras, accepte-la. La lecture des
-sticks dans OpenXR reste utilisable même si la permission caméra est refusée.
-
-Dans un terminal Ubuntu :
-
-```bash
-source /opt/ros/humble/setup.bash
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=63
-ros2 topic echo /quest/controller/right/joy
-```
-
-Bouge le stick droit, clique dessus, puis appuie sur **A** et **B**. L’autre
-topic est `/quest/controller/left/joy`. Chaque message est un
-`sensor_msgs/msg/Joy`. Les axes restent dans l’intervalle OpenXR de −1 à +1.
-
-| Champ | Manette gauche | Manette droite |
-|---|---|---|
-| `axes[0]` | Stick X | Stick X |
-| `axes[1]` | Stick Y | Stick Y |
-| `buttons[0]` | Clic du stick | Clic du stick |
-| `buttons[1]` | X | A |
-| `buttons[2]` | Y | B |
-
-Le nœud publie environ 30 messages par seconde par manette active. Il publie
-un état neutre quand il détecte la perte de la manette ou du focus OpenXR.
-Pour vérifier la vidéo en simultané, lance `python3 demo_ros2.py --publish-raw`
-dans un autre terminal configuré sur le même domaine et le même RMW.
-
-Si l’activité se ferme ou que le panneau reste vide :
-
-```bash
-adb logcat -s QuestRosXR QuestRosVideo OpenXR-Loader AndroidRuntime
-```
-
-Pour revenir à la fenêtre vidéo Android 2D, arrête l’application avec
-`adb shell am force-stop org.questros.video` puis lance `.MainActivity`.
-
-
-## Gâchettes et vitesses des manettes
-
-En mode OpenXR, chaque message Joy ajoute deux axes aux axes existants :
-
-| Axe | Mesure |
-|---|---|
-| 0 | Stick X, de −1 à +1 |
-| 1 | Stick Y, de −1 à +1 |
-| 2 | Gâchette index, de 0 à 1 |
-| 3 | Gâchette de prise, de 0 à 1 |
-
-Les boutons restent dans le même ordre. Les vitesses des deux manettes sont
-publiées en `geometry_msgs/msg/TwistStamped` sur `/quest/controller/left/twist`
-et `/quest/controller/right/twist`. Le repère `quest_local` correspond au
-repère local OpenXR converti en axes ROS, avec X vers l’avant, Y vers la
-gauche et Z vers le haut. Les vitesses linéaires sont en m/s et les vitesses
-angulaires en rad/s. Le stamp indique l’heure de publication par le Quest.
-Le topic Twist ne produit de mesure que si OpenXR fournit les deux vitesses.
-Aucune transformation TF n’est publiée par cette mise à jour.
-
-Avec le domaine 63 et Cyclone DDS déjà configurés sur Ubuntu :
-
-```bash
-ros2 topic echo /quest/controller/right/joy --field axes
-ros2 topic echo /quest/controller/right/twist
-```
-
-
-## Lancement direct depuis le Quest
-
-Ouvre **Quest ROS 2 Video** dans **Bibliothèque → Sources inconnues**.
-L’icône ouvre le mode immersif sur le domaine ROS 2 63. Le PC et le Quest
-doivent être sur le même réseau. Le câble USB sert à installer le nouvel APK.
-
-Depuis Ubuntu, pour vérifier les manettes ou la vidéo :
-
-```bash
-./quest-test.sh joy right
-./quest-test.sh twist left
-./quest-test.sh video
-```
-
-Lance les tests dans des terminaux séparés si tu veux les faire en parallèle.
