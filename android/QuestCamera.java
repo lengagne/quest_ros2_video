@@ -31,10 +31,11 @@ final class QuestCamera {
     private static final String POSITION = "com.meta.extra_metadata.position";
 
     private final CameraManager manager;
-    private final String requestedId;
+    private final String cameraId;
+    private final int side;
     private final long interval;
     private final Consumer<String> status;
-    private final HandlerThread thread = new HandlerThread("quest-camera");
+    private final HandlerThread thread;
     private Handler handler;
     private volatile boolean active = true;
     private boolean opening;
@@ -45,9 +46,11 @@ final class QuestCamera {
     private final ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
     private long nextFrame;
 
-    QuestCamera(Context context, String cameraId, int fps, Consumer<String> status) {
+    QuestCamera(Context context, String cameraId, int side, int fps, Consumer<String> status) {
         manager = context.getSystemService(CameraManager.class);
-        requestedId = cameraId;
+        this.cameraId = cameraId;
+        this.side = side;
+        thread = new HandlerThread("quest-camera-" + side);
         interval = 1000L / fps;
         this.status = status;
     }
@@ -68,7 +71,9 @@ final class QuestCamera {
         });
     }
 
-    private String findCamera() throws CameraAccessException {
+    static String findCamera(Context context, int side, String requestedId)
+            throws CameraAccessException {
+        CameraManager manager = context.getSystemService(CameraManager.class);
         String[] devices = manager.getCameraIdList();
         if (requestedId != null) {
             if (Arrays.asList(devices).contains(requestedId)) {
@@ -79,14 +84,15 @@ final class QuestCamera {
         }
         for (String id : devices) {
             CameraCharacteristics properties = manager.getCameraCharacteristics(id);
-            if (numberTag(properties, SOURCE) == 0 && numberTag(properties, POSITION) == 0) {
+            if (numberTag(properties, SOURCE) == 0 && numberTag(properties, POSITION) == side) {
                 return id;
             }
         }
-        if (Arrays.asList(devices).contains("50")) {
-            return "50";
+        String fallback = side == 0 ? "50" : "51";
+        if (Arrays.asList(devices).contains(fallback)) {
+            return fallback;
         }
-        throw new IllegalStateException("Caméra gauche introuvable. IDs : " + Arrays.toString(devices));
+        throw new IllegalStateException("Caméra introuvable. IDs : " + Arrays.toString(devices));
     }
 
     private static int numberTag(CameraCharacteristics properties, String name) {
@@ -107,7 +113,7 @@ final class QuestCamera {
             return;
         }
         try {
-            String id = findCamera();
+            String id = cameraId;
             StreamConfigurationMap configuration = manager.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = configuration == null ? null
@@ -214,7 +220,7 @@ final class QuestCamera {
             jpeg.reset();
             YuvImage yuv = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
             if (yuv.compressToJpeg(new Rect(0, 0, width, height), 70, jpeg) && active) {
-                MainActivity.nativePublish(jpeg.toByteArray());
+                MainActivity.nativePublish(side, jpeg.toByteArray());
             }
         } catch (RuntimeException error) {
             fail("Lecture caméra : " + error.getMessage(), error);

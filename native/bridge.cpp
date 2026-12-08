@@ -40,7 +40,11 @@ constexpr std::array<const char *, 2> kJoyTopics = {
     "/quest/controller/left/joy", "/quest/controller/right/joy"};
 constexpr std::array<const char *, 2> kTwistTopics = {
     "/quest/controller/left/twist", "/quest/controller/right/twist"};
-constexpr auto kCameraTopic = "/quest/camera/left/image_raw/compressed";
+constexpr std::array<const char *, 2> kCameraTopics = {
+    "/quest/camera/left/image_raw/compressed", "/quest/camera/right/image_raw/compressed"};
+constexpr std::array<const char *, 2> kCameraFrames = {
+    "quest_left_camera_optical_frame", "quest_right_camera_optical_frame"};
+constexpr std::array<unsigned, 2> kCaptureFeatures = {QuestCaptureLeft, QuestCaptureRight};
 constexpr std::array<const char *, 2> kDisplayTopics = {
     "/quest/display/left/compressed", "/quest/display/right/compressed"};
 
@@ -68,7 +72,11 @@ class Bridge {
     node_ = std::make_shared<rclcpp::Node>("quest_ros2_video", node_options);
 
     const auto qos = rclcpp::SensorDataQoS().keep_last(1);
-    if (features & QuestCapture) camera_ = node_->create_publisher<Image>(kCameraTopic, qos);
+    for (std::size_t side = 0; side < cameras_.size(); ++side) {
+      if (features & kCaptureFeatures[side]) {
+        cameras_[side] = node_->create_publisher<Image>(kCameraTopics[side], qos);
+      }
+    }
     for (std::size_t view = 0; (features & QuestDisplay) && view < kDisplayTopics.size(); ++view) {
       display_[view] = node_->create_subscription<Image>(
           kDisplayTopics[view], qos, [this, view](Image::ConstSharedPtr image) {
@@ -122,14 +130,14 @@ class Bridge {
     thread_.join();
   }
 
-  void publish(std::vector<uint8_t> jpeg) {
-    if (!camera_) return;
+  void publish(unsigned side, std::vector<uint8_t> jpeg) {
+    if (side >= cameras_.size() || !cameras_[side]) return;
     Image image;
     image.header.stamp = node_->now();
-    image.header.frame_id = "quest_left_camera_optical_frame";
+    image.header.frame_id = kCameraFrames[side];
     image.format = "bgr8; jpeg compressed bgr8";
     image.data = std::move(jpeg);
-    camera_->publish(image);
+    cameras_[side]->publish(image);
   }
 
   void publish_joy(unsigned hand, const std::array<float, 4> &axes,
@@ -185,7 +193,7 @@ class Bridge {
  private:
   rclcpp::Context::SharedPtr context_;
   rclcpp::Node::SharedPtr node_;
-  rclcpp::Publisher<Image>::SharedPtr camera_;
+  std::array<rclcpp::Publisher<Image>::SharedPtr, 2> cameras_;
   std::array<rclcpp::Publisher<Joy>::SharedPtr, 2> joy_;
   std::array<rclcpp::Publisher<Twist>::SharedPtr, 2> twist_;
   std::array<rclcpp::Publisher<Pose>::SharedPtr, 3> poses_;
@@ -266,7 +274,7 @@ Java_org_questros_video_MainActivity_nativeStop(JNIEnv *, jclass) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_questros_video_MainActivity_nativePublish(
-    JNIEnv *env, jclass, jbyteArray frame) {
+    JNIEnv *env, jclass, jint side, jbyteArray frame) {
   const auto size = env->GetArrayLength(frame);
   if (size <= 0 || size > kMaxJpegBytes) {
     return;
@@ -280,7 +288,7 @@ Java_org_questros_video_MainActivity_nativePublish(
   std::lock_guard<std::mutex> lock(bridge_mutex);
   try {
     if (bridge) {
-      bridge->publish(std::move(data));
+      bridge->publish(static_cast<unsigned>(side), std::move(data));
     }
   } catch (const std::exception &error) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Publication: %s", error.what());

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.hardware.camera2.CameraAccessException;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Canvas;
@@ -31,7 +32,7 @@ public class MainActivity extends Activity {
 
     private static native String nativeStart(int domainId, String peer, int features);
     private static native void nativeStop();
-    static native void nativePublish(byte[] jpeg);
+    static native void nativePublish(int side, byte[] jpeg);
     private static native byte[] nativeTake(int view);
 
     private static native void nativeRequestXr(boolean enabled);
@@ -40,9 +41,10 @@ public class MainActivity extends Activity {
 
     // The bit order matches QuestFeature in xr_bridge.hpp.
     private static final String[] FEATURES = {
-        "joy", "head_pose", "controller_pose", "controller_twist", "camera", "display"
+        "joy", "head_pose", "controller_pose", "controller_twist", "camera_left", "display", "camera_right"
     };
-    private static final int CAPTURE = 1 << 4;
+    private static final int[] CAMERA_FEATURES = {1 << 4, 1 << 6};
+    private static final int CAPTURE = CAMERA_FEATURES[0] | CAMERA_FEATURES[1];
     private static final int DISPLAY = 1 << 5;
     private int features;
 
@@ -62,7 +64,9 @@ public class MainActivity extends Activity {
     private HandlerThread displayThread;
     private final AtomicBoolean displayPending = new AtomicBoolean();
     private WifiManager.MulticastLock multicastLock;
-    private QuestCamera camera;
+    private final QuestCamera[] cameras = new QuestCamera[2];
+    private final String[] cameraStatus = new String[2];
+    private int cameraGeneration;
     private boolean started;
     private boolean resumed;
     private boolean permissionRequested;
@@ -118,6 +122,9 @@ public class MainActivity extends Activity {
                 if ((usesOpenXrMode() || i >= 4) && getIntent().getBooleanExtra(FEATURES[i], true)) {
                     features |= 1 << i;
                 }
+            }
+            if (!getIntent().getBooleanExtra("camera", true)) {
+                features &= ~CAPTURE;
             }
             String error = nativeStart(domain, peer, features);
             if (error != null) {
@@ -281,13 +288,59 @@ public class MainActivity extends Activity {
     }
 
     private void startCamera() {
-        if (!started || !resumed || camera != null) {
+        if (!started || !resumed || (features & CAPTURE) == 0
+                || cameras[0] != null || cameras[1] != null) {
             return;
         }
-        int fps = Math.max(1, Math.min(20, getIntent().getIntExtra("camera_fps", 8)));
-        String cameraId = getIntent().getStringExtra("camera_id");
-        camera = new QuestCamera(this, cameraId, fps, this::showStatus);
-        camera.start();
+        final int generation = ++cameraGeneration;
+        final int fps = Math.max(1, Math.min(20, getIntent().getIntExtra("camera_fps", 8)));
+        String leftId = getIntent().getStringExtra("camera_id_left");
+        if (leftId == null) {
+            leftId = getIntent().getStringExtra("camera_id");
+        }
+        String[] overrides = {leftId, getIntent().getStringExtra("camera_id_right")};
+        String selectedLeft = null;
+        for (int side = 0; side < cameras.length; side++) {
+            if ((features & CAMERA_FEATURES[side]) == 0) {
+                continue;
+            }
+
+            try {
+                String id = QuestCamera.findCamera(this, side, overrides[side]);
+                if (side == 1 && id.equals(selectedLeft)) {
+                    throw new IllegalArgumentException("L’ID caméra " + id + " est déjà utilisé à gauche.");
+                }
+                if (side == 0) {
+                    selectedLeft = id;
+                }
+                final int eye = side;
+                cameraStatus[side] = "Ouverture de la caméra " + id;
+                cameras[side] = new QuestCamera(this, id, side, fps, message ->
+                        runOnUiThread(() -> {
+                            if (generation == cameraGeneration && resumed) {
+                                cameraStatus[eye] = message;
+                                showCameraStatus();
+                            }
+                        }));
+                cameras[side].start();
+            } catch (CameraAccessException | RuntimeException error) {
+                Log.e(LOG, "Sélection caméra " + side, error);
+                cameraStatus[side] = error.getMessage() == null ? "Erreur caméra" : error.getMessage();
+            }
+        }
+        showCameraStatus();
+    }
+
+    private void showCameraStatus() {
+        String left = cameraStatus[0];
+        String right = cameraStatus[1];
+        if (left == null) {
+            showStatus("Droite : " + right);
+        } else if (right == null) {
+            showStatus("Gauche : " + left);
+        } else {
+            showStatus("Gauche : " + left + " | Droite : " + right);
+        }
     }
 
     private void showStatus(String message) {
@@ -298,9 +351,13 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
-        if (camera != null) {
-            camera.stop();
-            camera = null;
+        ++cameraGeneration;
+        for (int side = 0; side < cameras.length; side++) {
+            if (cameras[side] != null) {
+                cameras[side].stop();
+                cameras[side] = null;
+            }
+            cameraStatus[side] = null;
         }
         super.onPause();
     }
