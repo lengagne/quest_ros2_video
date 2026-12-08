@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pepper_quest_sim</name>
+  <version>0.1.0</version>
+  <description>Pepper Gazebo simulation with Quest video and arm teleoperation.</description>
+  <maintainer email="maintainer@example.com">Local maintainer</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>pepper_gazebo_plugin</exec_depend>
+  <exec_depend>pepper_description</exec_depend>
+  <exec_depend>pepper_meshes</exec_depend>
+  <exec_depend>gazebo_model_velocity_plugin</exec_depend>
+  <exec_depend>gazebo_ros2_control</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -36,6 +36,145 @@ Le script de réorganisation copie l’ancienne clé de signature dans
 `quest_app/.build/debug.keystore` si elle est encore disponible. La
 compilation Android recrée son cache au nouvel emplacement.
 
+
+### Compiler Pepper et les paquets du clone dans un workspace séparé
+
+Garde les sources que tu modifies dans le clone Git. Le workspace
+`~/pepper_ws` contient les dépendances Pepper/Gazebo dans `src/` et les
+artefacts de compilation dans `build/`, `install/` et `log/`.
+
+```text
+~/quest_ros2_video/
+├── quest_app/
+└── ros_pkg/
+    ├── meta_quest_bridge/
+    └── pepper_quest_sim/
+
+~/pepper_ws/
+├── src/
+├── build/
+├── install/
+└── log/
+```
+
+Si le paquet `pepper_quest_sim` est encore dans son archive, extrais son
+dossier dans `ros_pkg/`, à côté de `meta_quest_bridge`. Adapte
+`quest_repo` au chemin réel de ton clone.
+
+```bash
+sudo apt install git python3-rosdep python3-colcon-common-extensions \
+  ros-humble-gazebo-ros-pkgs ros-humble-rmw-cyclonedds-cpp
+
+quest_repo="$HOME/quest_ros2_video"
+mkdir -p "$HOME/pepper_ws/src"
+cd "$HOME/pepper_ws"
+source /opt/ros/humble/setup.bash
+
+bash "$quest_repo/ros_pkg/pepper_quest_sim/fetch-pepper.sh"
+rosdep update
+rosdep install --from-paths src "$quest_repo/ros_pkg" \
+  --ignore-src --rosdistro humble -y
+
+colcon build --base-paths src "$quest_repo/ros_pkg" \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+```
+
+Si c’est la première utilisation de `rosdep` sur ce PC, exécute
+`sudo rosdep init` avant `rosdep update`. Si une ancienne copie de
+`pepper_quest_sim` ou de `meta_quest_bridge` est dans `pepper_ws/src`,
+retire-la du périmètre de compilation. Chaque nom de paquet doit
+n’apparaître qu’une fois parmi les deux dossiers passés à `--base-paths`.
+
+Pour reconstruire après une modification, relance `colcon build` depuis
+`~/pepper_ws` avec les mêmes chemins sources. Fais tes modifications et
+tes commits dans le clone Git.
+
+### Démarrer Pepper et afficher sa caméra dans le Quest
+
+Sur le Quest, ouvre l’APK en mode OpenXR, avec `Joy`, poses des manettes
+et retour vidéo activés. Depuis un terminal avec le workspace sourcé :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py
+```
+
+Le launch utilise le domaine DDS 63. Il démarre Pepper avec ses deux bras
+dans Gazebo Classic 11. Il relaie sa caméra frontale `/camera_top/image_raw`
+en JPEG vers `/quest/display/left/compressed`. Les topics image du Quest
+ne sont pas utilisés par le paquet Pepper.
+
+Si `meta_quest_bridge` est installé et le Quest connecté par ADB, tu peux
+démarrer aussi son APK. Le launch demande alors de couper la capture du
+casque :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py start_quest:=true
+```
+
+| Argument | Défaut | Fonction |
+|---|---|---|
+| `gui` | `true` | Afficher Gazebo |
+| `rviz` | `false` | Afficher RViz |
+| `video` | `true` | Envoyer la caméra de Pepper au Quest |
+| `teleop` | `true` | Activer le pont des bras |
+| `start_quest` | `false` | Démarrer l’APK par ADB |
+| `control_mode` | `pose` | Déplacements des manettes, ou `joy` pour les sticks |
+| `camera_topic` | `/camera_top/image_raw` | Entrée vidéo depuis Gazebo |
+| `display_side` | `left` | Vue de retour `left` ou `right` |
+| `video_fps` | `12.0` | Cadence maximale des JPEG |
+| `ros_domain_id` | `63` | Domaine DDS |
+
+### Utiliser les bras
+
+Attends que les deux contrôleurs de bras soient actifs et relâche les deux
+gâchettes de prise une fois. **Tiens ensuite la gâchette de prise** de la main
+gauche ou droite pour activer le bras correspondant.
+
+En mode `pose`, le nœud mémorise la pose de la manette et les angles du bras à
+chaque appui. Bouger la manette vers le haut ou latéralement modifie l’épaule,
+la déplacer vers l’avant ou l’arrière modifie le coude, et la faire pivoter en
+lacet modifie le poignet. Il s’agit d’une correspondance par articulation
+dans les axes de la pose reçue. Le bras ne calcule pas une trajectoire
+cartésienne de l’effecteur.
+
+En mode `joy`, les axes du stick pilotent l’élévation et l’écartement de
+l’épaule. Tu peux ainsi essayer la simulation avec un APK qui publie déjà
+les gâchettes et les sticks.
+
+Relâcher la gâchette arrête le mouvement commandé. Une perte des échantillons
+et le recentrage d’une manette imposent de relâcher avant de reprendre.
+Les angles sont bornés aux limites des articulations de la simulation.
+
+Pour tester au stick si les topics de pose ne sont pas disponibles :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py control_mode:=joy
+```
+
+Pour vérifier le retour vidéo sans commander les bras, lance avec
+`teleop:=false`.
+
+### Vérifier
+
+Dans un second terminal avec le même workspace sourcé :
+
+```bash
+cd "$HOME/pepper_ws"
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+export ROS_DOMAIN_ID=63 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 control list_controllers
+ros2 topic hz /quest/display/left/compressed
+ros2 topic echo /quest/controller/right/joy --field axes
+```
+
+Le pont utilise `axes[3]` pour la gâchette de prise du Quest. Si les Joy
+arrivent mais que le bras reste immobile en mode pose, vérifie aussi
+`ros2 topic hz /quest/controller/right/pose`, ou essaie
+`control_mode:=joy`. Si l’image reste vide, contrôle d’abord
+`ros2 topic hz /camera_top/image_raw`.
+
 ## 1. Construire l’APK
 
 Depuis le dossier extrait, sur Ubuntu 22.04 x86-64, dans un terminal sans

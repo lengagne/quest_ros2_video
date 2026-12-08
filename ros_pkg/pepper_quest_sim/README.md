@@ -1,0 +1,120 @@
+# Pepper Quest Sim
+
+Paquet ROS 2 Humble pour Ubuntu 22.04. Il lance Pepper dans **Gazebo Classic 11**,
+envoie sa caméra RGB frontale au Quest et commande les deux bras simulés.
+Le nœud vidéo s’abonne à la caméra de Gazebo. Les images du casque n’entrent
+pas dans cette chaîne.
+
+## Installation
+
+Décompresse `pepper_quest_sim` dans le dossier `src` d’un workspace ROS 2.
+Depuis la racine du workspace :
+
+```bash
+source /opt/ros/humble/setup.bash
+sudo apt install git python3-rosdep python3-colcon-common-extensions \
+  ros-humble-gazebo-ros-pkgs ros-humble-rmw-cyclonedds-cpp
+
+bash src/pepper_quest_sim/fetch-pepper.sh
+rosdep update
+rosdep install --from-paths src --ignore-src --rosdistro humble -y
+colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+```
+
+Si `rosdep` est utilisé pour la première fois sur ce PC, initialise-le avec
+`sudo rosdep init` avant `rosdep update`. Le script récupère la version
+référencée de [Pepper pour Humble](https://github.com/tuncismail/pepper-robot-ros2-gazebo-simulation/tree/b5a67cc55bceff8ff454f824e84cf0da3c00942f)
+et applique le correctif Gazebo du projet à `gazebo_ros2_control` 0.4.10.
+Les modèles et le correctif restent dans leurs dépôts respectifs.
+
+## Lancement
+
+Sur le Quest, ouvre l’APK en mode OpenXR, avec `Joy`, poses des manettes
+et retour vidéo activés. Depuis un terminal avec le workspace sourcé :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py
+```
+
+Le launch utilise le domaine DDS 63. Il démarre Gazebo avec Pepper et ses bras,
+relaie `/camera_top/image_raw` vers `/quest/display/left/compressed` et
+abonne la téléopération aux manettes.
+
+Si `meta_quest_bridge` est installé et le Quest connecté par ADB, tu peux
+démarrer aussi son APK. Le launch demande alors de couper la capture du
+casque :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py start_quest:=true
+```
+
+| Argument | Défaut | Fonction |
+|---|---|---|
+| `gui` | `true` | Afficher Gazebo |
+| `rviz` | `false` | Afficher RViz |
+| `video` | `true` | Envoyer la vidéo de Pepper au Quest |
+| `bottom_video` | `false` | Afficher les deux vues simultanément |
+| `initial_camera` | `top` | Caméra affichée au démarrage en mode une vue |
+| `teleop` | `true` | Activer le pont des bras |
+| `start_quest` | `false` | Démarrer l’APK par ADB |
+| `control_mode` | `pose` | Déplacements des manettes, ou `joy` pour les sticks |
+| `camera_topic` | `/camera_top/image_raw` | Entrée vidéo depuis Gazebo |
+| `display_side` | `left` | Vue de retour `left` ou `right` |
+| `video_fps` | `12.0` | Cadence maximale des JPEG |
+| `ros_domain_id` | `63` | Domaine DDS |
+
+Par défaut, le casque affiche une seule vue. Appuie sur **B** sur la
+manette droite pour passer du haut au bas ou revenir au haut. Le nœud
+détecte le front montant de `buttons[2]` sur `/quest/controller/right/joy`.
+En maintenant B, la vue ne change qu’une fois. Pour démarrer sur le bas,
+lance avec `initial_camera:=bottom`.
+
+Pour afficher les deux caméras côte à côte, utilise :
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py bottom_video:=true
+```
+
+Avec les réglages par défaut, le haut arrive à gauche et le bas à droite.
+La caméra basse utilise `/camera_bottom/image_raw`. Dans ce mode, B est inactif.
+L’option `video:=false`
+coupe les deux flux.
+
+## Utiliser les bras
+
+Attends que les deux contrôleurs de bras soient actifs et relâche les deux
+gâchettes de prise une fois. **Tiens ensuite la gâchette de prise** de la main
+gauche ou droite pour activer le bras correspondant.
+
+En mode `pose`, le nœud mémorise la pose de la manette et les angles du bras à
+chaque appui. Bouger la manette vers le haut ou latéralement modifie l’épaule,
+la déplacer vers l’avant ou l’arrière modifie le coude, et la faire pivoter en
+lacet modifie le poignet. Il s’agit d’une correspondance par articulation
+dans les axes de la pose reçue. Le bras ne calcule pas une trajectoire
+cartésienne de l’effecteur.
+
+En mode `joy`, les axes du stick pilotent l’élévation et l’écartement de
+l’épaule. Tu peux ainsi essayer la simulation avec un APK qui publie déjà
+les gâchettes et les sticks.
+
+Relâcher la gâchette arrête le mouvement commandé. Une perte des échantillons
+et le recentrage d’une manette imposent de relâcher avant de reprendre.
+Les angles sont bornés aux limites des articulations de la simulation.
+
+## Vérifier
+
+Dans un second terminal avec le même workspace sourcé :
+
+```bash
+export ROS_DOMAIN_ID=63 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 control list_controllers
+ros2 topic hz /quest/display/left/compressed
+ros2 topic echo /quest/controller/right/joy --field axes
+```
+
+Le pont utilise `axes[3]` pour la gâchette de prise du Quest. Si les Joy
+arrivent mais que le bras reste immobile en mode pose, vérifie aussi
+`ros2 topic hz /quest/controller/right/pose`, ou essaie
+`control_mode:=joy`. Si l’image reste vide, contrôle d’abord
+`ros2 topic hz /camera_top/image_raw`.

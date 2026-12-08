@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Map Quest controller motion to the simulated Pepper arm joints."""
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import rclpy
+from builtin_interfaces.msg import Duration
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState, Joy
+from std_msgs.msg import Empty
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+
+JOINTS = ('ShoulderPitch', 'ShoulderRoll', 'ElbowYaw', 'ElbowRoll', 'WristYaw')
+LIMITS = {
+    'left': ((-2.08567, 2.08567), (0.00872665, 1.56207), (-2.08567, 2.08567),
+             (-1.56207, -0.00872665), (-1.82387, 1.82387)),
+    'right': ((-2.08567, 2.08567), (-1.56207, -0.00872665), (-2.08567, 2.08567),
+              (0.00872665, 1.56207), (-1.82387, 1.82387)),
+}
+
+
+@dataclass
+class Input:
+    value: object
+    received: float
+
+
+@dataclass
+class ArmState:
+    joy: Optional[Input] = None
+    pose: Optional[Input] = None
+    reference_pose: Optional[tuple] = None
+    reference_joints: Optional[tuple] = None
+    target: Optional[tuple] = None
+    require_release: bool = True
+
+
+def clamp(value, lower, upper):
+    return min(upper, max(lower, value))
+
+
+def pose_sample(message):
+    p, q = message.pose.position, message.pose.orientation
+    values = (p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+    if not all(map(math.isfinite, values)):
+        return None
+    norm = math.hypot(q.x, q.y, q.z, q.w)
+    if norm < 1e-6:
+        return None
+    x, y, z, w = (entry / norm for entry in values[3:])
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return (p.x, p.y, p.z, yaw)
+
+
+def pose_targets(side, reference, current, joints):
+    x, y, z = (new - old for new, old in zip(current[:3], reference[:3]))
+    yaw = math.remainder(current[3] - reference[3], 2 * math.pi)
+    elbow_sign = -1 if side == 'left' else 1
+    offsets = (-3.0 * z, 3.0 * y, 0.0, elbow_sign * -3.0 * x, yaw)
+    return tuple(value + offset for value, offset in zip(joints, offsets))
+
+
+class PepperArms(Node):
+    def __init__(self):
+        super().__init__('pepper_quest_arms')
+        self.mode = self.declare_parameter('control_mode', 'pose').value
+        self.timeout = self.declare_parameter('input_timeout', 0.35).value
+        self.speed = self.declare_parameter('joint_speed', 0.7).value
+        if self.mode not in ('pose', 'joy') or not 0 < self.timeout <= 2 or not 0 < self.speed <= 1:
+            raise ValueError('Invalid control_mode, input_timeout or joint_speed')
+
+        self.state = {side: ArmState() for side in LIMITS}
+        self.names = {side: tuple(side[0].upper() + name for name in JOINTS) for side in LIMITS}
+        self.joints = {}
+        self.outputs = {
+            side: self.create_publisher(JointTrajectory, f'/{side}_arm_controller/joint_trajectory', 1)
+            for side in LIMITS
+        }
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.subs = [self.create_subscription(JointState, '/joint_states', self.read_joints, qos)]
+        for side, state in self.state.items():
+            topic = f'/quest/controller/{side}'
+            self.subs.append(self.create_subscription(
+                Joy, f'{topic}/joy', lambda msg, arm=state: self.read_joy(arm, msg), qos,
+            ))
+            if self.mode == 'pose':
+                self.subs.append(self.create_subscription(
+                    PoseStamped, f'{topic}/pose', lambda msg, arm=state: self.read_pose(arm, msg), qos,
+                ))
+                self.subs.append(self.create_subscription(
+                    Empty, f'{topic}/reset_pose', lambda msg, arm=state: self.cancel(arm), 1,
+                ))
+        self.last_tick = time.monotonic()
+        self.timer = self.create_timer(0.05, self.tick)
+
+    def read_joints(self, message):
+        now = time.monotonic()
+        for name, position in zip(message.name, message.position):
+            if math.isfinite(position):
+                self.joints[name] = Input(position, now)
+
+    @staticmethod
+    def read_joy(arm, message):
+        axes = tuple(message.axes)
+        arm.joy = (Input(axes, time.monotonic())
+                   if len(axes) >= 4 and all(map(math.isfinite, axes[:4])) else None)
+
+    @staticmethod
+    def read_pose(arm, message):
+        pose = pose_sample(message)
+        arm.pose = Input(pose, time.monotonic()) if pose is not None else None
+
+    @staticmethod
+    def cancel(arm):
+        arm.require_release = True
+
+    def feedback(self, side, now):
+        result = []
+        for name in self.names[side]:
+            sample = self.joints.get(name)
+            if sample is None or now - sample.received > self.timeout:
+                return None
+            result.append(sample.value)
+        return tuple(result)
+
+    def send(self, side, positions):
+        message = JointTrajectory()
+        message.joint_names = list(self.names[side])
+        point = JointTrajectoryPoint()
+        point.positions = list(positions)
+        point.time_from_start = Duration(nanosec=125_000_000)
+        message.points = [point]
+        self.outputs[side].publish(message)
+
+    def tick(self):
+        now = time.monotonic()
+        dt = min(now - self.last_tick, 0.05)
+        self.last_tick = now
+        for side, arm in self.state.items():
+            self.control(side, arm, now, dt)
+
+    def control(self, side, arm, now, dt):
+        feedback = self.feedback(side, now)
+        joy = arm.joy
+        pose = arm.pose
+        fresh_joy = joy is not None and now - joy.received <= self.timeout
+        fresh_pose = pose is not None and now - pose.received <= self.timeout
+        if not fresh_joy or feedback is None or (self.mode == 'pose' and not fresh_pose):
+            arm.require_release = True
+        grip = joy.value[3] if fresh_joy else 0.0
+        if fresh_joy and grip <= 0.35 and feedback is not None:
+            arm.require_release = False
+
+        if arm.require_release or grip < 0.55:
+            if arm.target is not None and feedback is not None:
+                self.send(side, feedback)
+            arm.target = None
+            arm.reference_pose = None
+            arm.reference_joints = None
+            return
+
+        if arm.target is None:
+            arm.target = feedback
+            arm.reference_joints = feedback
+            if pose is not None:
+                arm.reference_pose = pose.value
+
+        step = self.speed * dt
+        if self.mode == 'pose':
+            desired = pose_targets(side, arm.reference_pose, pose.value, arm.reference_joints)
+        else:
+            x, y = joy.value[:2]
+            x = x if abs(x) > 0.12 else 0.0
+            y = y if abs(y) > 0.12 else 0.0
+            increments = (-y * step, x * step, 0.0, 0.0, 0.0)
+            desired = tuple(q + increment for q, increment in zip(arm.target, increments))
+        arm.target = tuple(
+            clamp(previous + clamp(target - previous, -step, step), lower, upper)
+            for previous, target, (lower, upper) in zip(arm.target, desired, LIMITS[side])
+        )
+        self.send(side, arm.target)
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = PepperArms()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
