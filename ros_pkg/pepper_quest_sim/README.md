@@ -38,7 +38,7 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py
 ```
 
 Le launch utilise le domaine DDS 63. Il démarre Gazebo avec Pepper et ses bras,
-relaie `/camera_top/image_raw` vers `/quest/display/left/compressed` et
+relaie `/CameraTop/image_raw` vers `/quest/display/left/compressed` et
 abonne la téléopération aux manettes.
 
 Si `meta_quest_bridge` est installé et le Quest connecté par ADB, tu peux
@@ -52,6 +52,8 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py start_quest:=true
 | Argument | Défaut | Fonction |
 |---|---|---|
 | `gui` | `true` | Afficher Gazebo |
+| `sim_speed` | `1.15` | Facteur cible pour la vitesse physique |
+| `hands` | `true` | Actionner les doigts avec les gâchettes index |
 | `rviz` | `false` | Afficher RViz |
 | `video` | `true` | Envoyer la vidéo de Pepper au Quest |
 | `bottom_video` | `false` | Afficher les deux vues simultanément |
@@ -59,8 +61,8 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py start_quest:=true
 | `teleop` | `true` | Activer le pont des bras |
 | `head_tracking` | `true` | Suivre le casque et viser la main gauche |
 | `start_quest` | `false` | Démarrer l’APK par ADB |
-| `control_mode` | `joy` | Sticks, ou `pose` pour la correspondance par déplacement |
-| `camera_topic` | `/camera_top/image_raw` | Entrée vidéo depuis Gazebo |
+| `control_mode` | `pose` | Sticks, ou `pose` pour la correspondance par déplacement |
+| `CameraTopic` | `/CameraTop/image_raw` | Entrée vidéo depuis Gazebo |
 | `display_side` | `left` | Vue de retour `left` ou `right` |
 | `video_fps` | `12.0` | Cadence maximale des JPEG |
 | `ros_domain_id` | `63` | Domaine DDS |
@@ -78,7 +80,7 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py bottom_video:=true
 ```
 
 Avec les réglages par défaut, le haut arrive à gauche et le bas à droite.
-La caméra basse utilise `/camera_bottom/image_raw`. Dans ce mode, B est inactif.
+La caméra basse utilise `/CameraBottom/image_raw`. Dans ce mode, B est inactif.
 L’option `video:=false`
 coupe les deux flux.
 
@@ -139,6 +141,28 @@ ros2 launch pepper_quest_sim pepper_quest.launch.py control_mode:=pose \
   right_wrist_sign:=-1 left_lift_sign:=-1
 ```
 
+## Cadence de simulation et mains
+
+Par défaut, `sim_speed:=1.15` vise un temps simulé jusqu’à 15 % plus rapide.
+Le pas physique du monde Pepper reste à 1 ms. Gazebo peut tourner en
+dessous de cette cible si le PC sature. Utilise `gui:=false` pour faire
+un essai sans fenêtre Gazebo et `sim_speed:=1.0` pour revenir à la cadence
+d’origine.
+
+Chaque gâchette index ferme proportionnellement la main du même côté.
+Le relâchement ouvre la main. Le pont lit `axes[2]` sur chaque topic
+`Joy` et garde la gâchette de prise pour la commande du bras. Les
+contrôleurs des doigts sont ajoutés au modèle de simulation au lancement.
+Les doigts reproduisent la fermeture visuelle du modèle Pepper.
+
+```bash
+ros2 launch pepper_quest_sim pepper_quest.launch.py control_mode:=pose sim_speed:=1.15
+ros2 topic echo /right_hand_controller/commands
+```
+
+Installe `ros-humble-position-controllers` si le plugin de contrôle des
+mains manque après la mise à jour.
+
 ## Vérifier
 
 Dans un second terminal avec le même workspace sourcé :
@@ -154,4 +178,4 @@ Le pont utilise `axes[3]` pour la gâchette de prise du Quest. Si les Joy
 arrivent mais que le bras reste immobile en mode pose, vérifie aussi
 `ros2 topic hz /quest/controller/right/pose`, ou essaie
 `control_mode:=joy`. Si l’image reste vide, contrôle d’abord
-`ros2 topic hz /camera_top/image_raw`.
+`ros2 topic hz /CameraTop/image_raw`.

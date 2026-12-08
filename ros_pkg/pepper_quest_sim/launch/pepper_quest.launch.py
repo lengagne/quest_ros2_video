@@ -18,9 +18,9 @@ def generate_launch_description():
     pepper_share = FindPackageShare('pepper_gazebo_plugin')
     simulation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
-            pepper_share, 'launch', 'pepper_gazebo_plugin_Y20_CPU_no_arms.launch.py',
+            FindPackageShare('pepper_quest_sim'), 'launch', 'pepper_model.launch.py',
         ])),
-        launch_arguments={'arms': 'true', 'gui': arg('gui'), 'rviz': arg('rviz')}.items(),
+        launch_arguments={name: arg(name) for name in ('gui', 'rviz', 'sim_speed', 'hands')}.items(),
     )
     quest = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
@@ -86,6 +86,8 @@ def generate_launch_description():
         condition=IfCondition(arg('head_tracking')),
     )
     return LaunchDescription([
+        DeclareLaunchArgument('sim_speed', default_value='1.15'),
+        DeclareLaunchArgument('hands', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('gui', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('video', default_value='true', choices=['true', 'false']),

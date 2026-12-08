@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Close each simulated hand with the corresponding Quest index trigger."""
+
+import math
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Joy
+from std_msgs.msg import Float64MultiArray
+
+
+class Hands(Node):
+    def __init__(self):
+        super().__init__('pepper_quest_hands')
+        self.outputs = {}
+        self.targets = {}
+        self.last = {}
+        self.samples = {}
+        self.subs = []
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        for side in ('left', 'right'):
+            opened = self.declare_parameter(f'{side}_open', [0.0]).value
+            closed = self.declare_parameter(f'{side}_closed', [0.0]).value
+            if len(opened) != len(closed) or not opened:
+                raise ValueError(f'Positions de doigts invalides : {side}')
+            self.targets[side] = (opened, closed)
+            self.last[side] = 0.0
+            self.outputs[side] = self.create_publisher(
+                Float64MultiArray, f'/{side}_hand_controller/commands', 1,
+            )
+            self.subs.append(self.create_subscription(
+                Joy, f'/quest/controller/{side}/joy',
+                lambda message, name=side: self.read_trigger(name, message), qos,
+            ))
+        self.last_tick = time.monotonic()
+        self.timer = self.create_timer(0.05, self.tick)
+
+    def read_trigger(self, side, message):
+        if len(message.axes) > 2 and math.isfinite(message.axes[2]):
+            self.samples[side] = (time.monotonic(), min(1.0, max(0.0, message.axes[2])))
+
+    def tick(self):
+        now = time.monotonic()
+        step = 3.0 * min(now - self.last_tick, 0.05)
+        self.last_tick = now
+        for side, output in self.outputs.items():
+            stamp, target = self.samples.get(side, (0.0, 0.0))
+            if now - stamp > 0.35:
+                target = 0.0
+            previous = self.last[side]
+            fraction = previous + min(step, max(-step, target - previous))
+            self.last[side] = fraction
+            opened, closed = self.targets[side]
+            output.publish(Float64MultiArray(
+                data=[a + fraction * (b - a) for a, b in zip(opened, closed)],
+            ))
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = Hands()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
