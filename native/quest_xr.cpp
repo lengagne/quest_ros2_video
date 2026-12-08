@@ -46,8 +46,34 @@ void check(XrResult result, const char *operation) {
 
 #define XR_CHECK(call) check((call), #call)
 
+std::array<float, 3> to_ros(XrVector3f value) {
+  return {-value.z, -value.x, value.y};
+}
+
+std::array<float, 4> to_ros(XrQuaternionf value) {
+  return {-value.z, -value.x, value.y, value.w};
+}
+
+XrQuaternionf multiply(XrQuaternionf a, XrQuaternionf b) {
+  return {a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
+          a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
+          a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w,
+          a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z};
+}
+
+XrPosef relative_to(XrPosef pose, XrPosef origin) {
+  const auto q = origin.orientation;
+  const XrQuaternionf inverse{-q.x, -q.y, -q.z, q.w};
+  const XrQuaternionf displacement{pose.position.x - origin.position.x,
+                                   pose.position.y - origin.position.y,
+                                   pose.position.z - origin.position.z, 0.0f};
+  const auto delta = multiply(multiply(inverse, displacement), q);
+  return {multiply(inverse, pose.orientation), {delta.x, delta.y, delta.z}};
+}
+
 class XrPanel {
  public:
+  explicit XrPanel(unsigned features) : features_(features) {}
   ~XrPanel() {
     neutralize();
     if (swapchain_ != XR_NULL_HANDLE) xrDestroySwapchain(swapchain_);
@@ -311,6 +337,15 @@ class XrPanel {
   }
 
   void poll_actions(XrTime display_time) {
+    if (features_ & QuestHeadPose) {
+      XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+      if (XR_SUCCEEDED(xrLocateSpace(view_, local_, display_time, &head)) &&
+          pose_valid(head)) {
+        publish_quest_pose(2, to_ros(head.pose.position), to_ros(head.pose.orientation));
+      }
+    }
+    if (!(features_ & (QuestJoy | QuestHandPose | QuestTwist))) return;
+
     XrActiveActionSet active_set{action_set_, XR_NULL_PATH};
     XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
     sync.countActiveActionSets = 1;
@@ -325,56 +360,73 @@ class XrPanel {
     for (unsigned hand = 0; hand < hands_.size(); ++hand) {
       XrActionStateGetInfo get{XR_TYPE_ACTION_STATE_GET_INFO};
       get.subactionPath = hands_[hand];
-      get.action = stick_;
-      XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
-      XR_CHECK(xrGetActionStateVector2f(session_, &get, &stick));
-      std::array<float, 4> axes{};
-      if (stick.isActive) {
-        axes[0] = stick.currentState.x;
-        axes[1] = stick.currentState.y;
-      }
-
-      std::array<int, 3> pressed{};
-      bool connected = stick.isActive;
-      const std::array<XrAction, 2> triggers{index_trigger_, squeeze_};
-      for (unsigned trigger = 0; trigger < triggers.size(); ++trigger) {
-        get.action = triggers[trigger];
-        XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
-        XR_CHECK(xrGetActionStateFloat(session_, &get, &state));
-        if (state.isActive) {
-          axes[trigger + 2] = std::clamp(state.currentState, 0.0f, 1.0f);
-          connected = true;
+      if (features_ & QuestJoy) {
+        get.action = stick_;
+        XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
+        XR_CHECK(xrGetActionStateVector2f(session_, &get, &stick));
+        std::array<float, 4> axes{};
+        if (stick.isActive) {
+          axes[0] = stick.currentState.x;
+          axes[1] = stick.currentState.y;
         }
+
+        std::array<int, 3> pressed{};
+        bool connected = stick.isActive;
+        const std::array<XrAction, 2> triggers{index_trigger_, squeeze_};
+        for (unsigned trigger = 0; trigger < triggers.size(); ++trigger) {
+          get.action = triggers[trigger];
+          XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
+          XR_CHECK(xrGetActionStateFloat(session_, &get, &state));
+          if (state.isActive) {
+            axes[trigger + 2] = std::clamp(state.currentState, 0.0f, 1.0f);
+            connected = true;
+          }
+        }
+        for (unsigned button = 0; button < buttons_.size(); ++button) {
+          get.action = buttons_[button];
+          XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
+          XR_CHECK(xrGetActionStateBoolean(session_, &get, &state));
+          pressed[button] = state.isActive && state.currentState;
+          connected = connected || state.isActive;
+        }
+        if (connected || active_[hand]) publish_quest_joy(hand, axes, pressed);
+        active_[hand] = connected;
       }
-      for (unsigned button = 0; button < buttons_.size(); ++button) {
-        get.action = buttons_[button];
-        XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
-        XR_CHECK(xrGetActionStateBoolean(session_, &get, &state));
-        pressed[button] = state.isActive && state.currentState;
-        connected = connected || state.isActive;
-      }
-      if (connected || active_[hand]) publish_quest_joy(hand, axes, pressed);
-      active_[hand] = connected;
+      if (!(features_ & (QuestHandPose | QuestTwist))) continue;
       get.action = grip_pose_;
       XrActionStatePose grip{XR_TYPE_ACTION_STATE_POSE};
       XR_CHECK(xrGetActionStatePose(session_, &get, &grip));
-      if (grip.isActive) publish_velocity(hand, display_time);
+      if (grip.isActive) publish_tracking(hand, display_time);
     }
   }
 
-  void publish_velocity(unsigned hand, XrTime display_time) {
+  static bool pose_valid(const XrSpaceLocation &location) {
+    constexpr XrSpaceLocationFlags required =
+        XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    return (location.locationFlags & required) == required;
+  }
+
+  void publish_tracking(unsigned hand, XrTime display_time) {
     XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
     XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-    location.next = &velocity;
-    const auto result = xrLocateSpace(grip_spaces_[hand], local_, display_time, &location);
+    if (features_ & QuestTwist) location.next = &velocity;
+    if (XR_FAILED(xrLocateSpace(grip_spaces_[hand], local_, display_time, &location))) return;
+
+    if ((features_ & QuestHandPose) && pose_valid(location)) {
+      const bool reset = take_quest_pose_reset(hand);
+      if (reset || !has_origin_[hand]) {
+        origins_[hand] = location.pose;
+        has_origin_[hand] = true;
+      }
+      const auto pose = relative_to(location.pose, origins_[hand]);
+      publish_quest_pose(hand, to_ros(pose.position), to_ros(pose.orientation));
+    }
+
     constexpr XrSpaceVelocityFlags both =
         XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
-    if (XR_FAILED(result) || (velocity.velocityFlags & both) != both) return;
-
-    // OpenXR LOCAL: right, up, back. ROS local: forward, left, up.
-    const auto &v = velocity.linearVelocity;
-    const auto &w = velocity.angularVelocity;
-    publish_quest_twist(hand, {-v.z, -v.x, v.y}, {-w.z, -w.x, w.y});
+    if ((features_ & QuestTwist) && (velocity.velocityFlags & both) == both) {
+      publish_quest_twist(hand, to_ros(velocity.linearVelocity), to_ros(velocity.angularVelocity));
+    }
   }
 
   void neutralize() {
@@ -458,6 +510,9 @@ class XrPanel {
     XR_CHECK(xrEndFrame(session_, &end));
   }
 
+  const unsigned features_;
+  std::array<XrPosef, 2> origins_{};
+  std::array<bool, 2> has_origin_{};
   XrInstance instance_ = XR_NULL_HANDLE;
   XrSystemId system_ = XR_NULL_SYSTEM_ID;
   XrSession session_ = XR_NULL_HANDLE;
@@ -497,12 +552,12 @@ Java_org_questros_video_MainActivity_nativeRequestXr(JNIEnv *, jclass, jboolean 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_org_questros_video_MainActivity_nativeRunXr(JNIEnv *env, jclass, jobject activity) {
+Java_org_questros_video_MainActivity_nativeRunXr(JNIEnv *env, jclass, jobject activity, jint features) {
   if (!requested.load()) return nullptr;
   try {
     JavaVM *vm = nullptr;
     if (env->GetJavaVM(&vm) != JNI_OK) throw std::runtime_error("JavaVM indisponible");
-    XrPanel app;
+    XrPanel app(static_cast<unsigned>(features));
     app.start(vm, activity);
     __android_log_print(ANDROID_LOG_INFO, kLog, "Session OpenXR initialisée");
     app.run();

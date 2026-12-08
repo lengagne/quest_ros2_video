@@ -29,14 +29,22 @@ public class MainActivity extends Activity {
     private static final String CAMERA_PERMISSION = "horizonos.permission.HEADSET_CAMERA";
     private static final int REQUEST_CAMERA = 1;
 
-    private static native String nativeStart(int domainId, String peer, boolean enableJoy);
+    private static native String nativeStart(int domainId, String peer, int features);
     private static native void nativeStop();
     static native void nativePublish(byte[] jpeg);
     private static native byte[] nativeTake(int view);
 
     private static native void nativeRequestXr(boolean enabled);
-    private static native String nativeRunXr(Activity activity);
+    private static native String nativeRunXr(Activity activity, int features);
     private static native void nativePanel(Bitmap bitmap);
+
+    // The bit order matches QuestFeature in xr_bridge.hpp.
+    private static final String[] FEATURES = {
+        "joy", "head_pose", "controller_pose", "controller_twist", "camera", "display"
+    };
+    private static final int CAPTURE = 1 << 4;
+    private static final int DISPLAY = 1 << 5;
+    private int features;
 
     private Thread xrThread;
     private Bitmap xrPanel;
@@ -106,7 +114,12 @@ public class MainActivity extends Activity {
         }
         try {
             System.loadLibrary("android-ros");
-            String error = nativeStart(domain, peer, usesOpenXrMode());
+            for (int i = 0; i < FEATURES.length; i++) {
+                if ((usesOpenXrMode() || i >= 4) && getIntent().getBooleanExtra(FEATURES[i], true)) {
+                    features |= 1 << i;
+                }
+            }
+            String error = nativeStart(domain, peer, features);
             if (error != null) {
                 showStatus("Erreur DDS : " + error);
                 return;
@@ -121,7 +134,7 @@ public class MainActivity extends Activity {
         if (usesOpenXrMode()) {
             nativeRequestXr(true);
             xrThread = new Thread(() -> {
-                String error = nativeRunXr(this);
+                String error = nativeRunXr(this, features);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) {
                         return;
@@ -133,6 +146,9 @@ public class MainActivity extends Activity {
                 });
             }, "quest-openxr");
             xrThread.start();
+        }
+        if (!usesOpenXrMode() && (features & DISPLAY) == 0) {
+            return;
         }
         displayThread = new HandlerThread("quest-display");
         displayThread.start();
@@ -181,7 +197,7 @@ public class MainActivity extends Activity {
         boolean changed = panelDirty;
         panelDirty = false;
         for (int i = 0; i < xrViews.length; i++) {
-            Bitmap frame = decode(nativeTake(i));
+            Bitmap frame = (features & DISPLAY) != 0 ? decode(nativeTake(i)) : null;
             if (frame != null) {
                 xrViews[i] = frame;
                 changed = true;
@@ -241,7 +257,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (!started) {
+        if (!started || (features & CAPTURE) == 0) {
             return;
         }
         if (checkSelfPermission(CAMERA_PERMISSION) == PackageManager.PERMISSION_GRANTED) {

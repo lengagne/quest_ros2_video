@@ -2,6 +2,7 @@
 #include <jni.h>
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstdint>
 #include <exception>
@@ -12,7 +13,9 @@
 #include <utility>
 #include <vector>
 
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <std_msgs/msg/empty.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/joy.hpp>
@@ -24,6 +27,14 @@ using Image = sensor_msgs::msg::CompressedImage;
 constexpr auto kMaxJpegBytes = 2 * 1024 * 1024;
 constexpr auto kLogTag = "QuestRosVideo";
 using Joy = sensor_msgs::msg::Joy;
+using Pose = geometry_msgs::msg::PoseStamped;
+using Empty = std_msgs::msg::Empty;
+constexpr std::array<const char *, 3> kPoseTopics = {
+    "/quest/controller/left/pose", "/quest/controller/right/pose", "/quest/head/pose"};
+constexpr std::array<const char *, 3> kPoseFrames = {
+    "quest_left_reset", "quest_right_reset", "quest_local"};
+constexpr std::array<const char *, 2> kResetTopics = {
+    "/quest/controller/left/reset_pose", "/quest/controller/right/reset_pose"};
 using Twist = geometry_msgs::msg::TwistStamped;
 constexpr std::array<const char *, 2> kJoyTopics = {
     "/quest/controller/left/joy", "/quest/controller/right/joy"};
@@ -35,7 +46,7 @@ constexpr std::array<const char *, 2> kDisplayTopics = {
 
 class Bridge {
  public:
-  Bridge(int domain_id, const std::string &peer, bool enable_joy) {
+  Bridge(int domain_id, const std::string &peer, unsigned features) {
     setenv("ROS_LOCALHOST_ONLY", "0", 1);
     if (!peer.empty()) {
       const auto config =
@@ -57,8 +68,8 @@ class Bridge {
     node_ = std::make_shared<rclcpp::Node>("quest_ros2_video", node_options);
 
     const auto qos = rclcpp::SensorDataQoS().keep_last(1);
-    camera_ = node_->create_publisher<Image>(kCameraTopic, qos);
-    for (std::size_t view = 0; view < kDisplayTopics.size(); ++view) {
+    if (features & QuestCapture) camera_ = node_->create_publisher<Image>(kCameraTopic, qos);
+    for (std::size_t view = 0; (features & QuestDisplay) && view < kDisplayTopics.size(); ++view) {
       display_[view] = node_->create_subscription<Image>(
           kDisplayTopics[view], qos, [this, view](Image::ConstSharedPtr image) {
             if (image->data.empty() || image->data.size() > kMaxJpegBytes) {
@@ -69,11 +80,23 @@ class Bridge {
           });
     }
 
-    if (enable_joy) {
-      for (std::size_t hand = 0; hand < joy_.size(); ++hand) {
+    for (std::size_t hand = 0; hand < joy_.size(); ++hand) {
+      if (features & QuestJoy) {
         joy_[hand] = node_->create_publisher<Joy>(kJoyTopics[hand], rclcpp::QoS(1));
+      }
+      if (features & QuestTwist) {
         twist_[hand] = node_->create_publisher<Twist>(kTwistTopics[hand], rclcpp::QoS(1));
       }
+      if (features & QuestHandPose) {
+        poses_[hand] = node_->create_publisher<Pose>(kPoseTopics[hand], rclcpp::QoS(1));
+        resets_[hand] = node_->create_subscription<Empty>(
+            kResetTopics[hand], rclcpp::QoS(1), [this, hand](Empty::ConstSharedPtr) {
+              reset_requested_[hand].store(true);
+            });
+      }
+    }
+    if (features & QuestHeadPose) {
+      poses_[2] = node_->create_publisher<Pose>(kPoseTopics[2], rclcpp::QoS(1));
     }
 
     rclcpp::ExecutorOptions executor_options;
@@ -100,6 +123,7 @@ class Bridge {
   }
 
   void publish(std::vector<uint8_t> jpeg) {
+    if (!camera_) return;
     Image image;
     image.header.stamp = node_->now();
     image.header.frame_id = "quest_left_camera_optical_frame";
@@ -133,6 +157,26 @@ class Bridge {
     twist_[hand]->publish(message);
   }
 
+  bool take_reset(unsigned hand) {
+    return reset_requested_.at(hand).exchange(false);
+  }
+
+  void publish_pose(unsigned index, const std::array<float, 3> &position,
+                    const std::array<float, 4> &orientation) {
+    if (index >= poses_.size() || !poses_[index]) return;
+    Pose message;
+    message.header.stamp = node_->now();
+    message.header.frame_id = kPoseFrames[index];
+    message.pose.position.x = position[0];
+    message.pose.position.y = position[1];
+    message.pose.position.z = position[2];
+    message.pose.orientation.x = orientation[0];
+    message.pose.orientation.y = orientation[1];
+    message.pose.orientation.z = orientation[2];
+    message.pose.orientation.w = orientation[3];
+    poses_[index]->publish(message);
+  }
+
   Image::ConstSharedPtr take(int view) {
     std::lock_guard<std::mutex> lock(images_mutex_);
     return std::move(latest_.at(view));
@@ -144,6 +188,9 @@ class Bridge {
   rclcpp::Publisher<Image>::SharedPtr camera_;
   std::array<rclcpp::Publisher<Joy>::SharedPtr, 2> joy_;
   std::array<rclcpp::Publisher<Twist>::SharedPtr, 2> twist_;
+  std::array<rclcpp::Publisher<Pose>::SharedPtr, 3> poses_;
+  std::array<std::atomic<bool>, 2> reset_requested_{{false, false}};
+  std::array<rclcpp::Subscription<Empty>::SharedPtr, 2> resets_;
   std::array<rclcpp::Subscription<Image>::SharedPtr, 2> display_;
   std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::mutex images_mutex_;
@@ -175,9 +222,24 @@ void publish_quest_twist(unsigned hand, const std::array<float, 3> &linear,
   }
 }
 
+bool take_quest_pose_reset(unsigned hand) {
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  return bridge && bridge->take_reset(hand);
+}
+
+void publish_quest_pose(unsigned index, const std::array<float, 3> &position,
+                        const std::array<float, 4> &orientation) {
+  std::lock_guard<std::mutex> lock(bridge_mutex);
+  try {
+    if (bridge) bridge->publish_pose(index, position, orientation);
+  } catch (const std::exception &error) {
+    __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Pose : %s", error.what());
+  }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_questros_video_MainActivity_nativeStart(
-    JNIEnv *env, jclass, jint domain_id, jstring peer, jboolean enable_joy) {
+    JNIEnv *env, jclass, jint domain_id, jstring peer, jint features) {
   const char *chars = env->GetStringUTFChars(peer, nullptr);
   if (!chars) {
     return nullptr;
@@ -188,7 +250,7 @@ Java_org_questros_video_MainActivity_nativeStart(
   std::lock_guard<std::mutex> lock(bridge_mutex);
   try {
     bridge.reset();
-    bridge = std::make_unique<Bridge>(domain_id, peer_ip, enable_joy == JNI_TRUE);
+    bridge = std::make_unique<Bridge>(domain_id, peer_ip, static_cast<unsigned>(features));
     return nullptr;
   } catch (const std::exception &error) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "DDS init: %s", error.what());
